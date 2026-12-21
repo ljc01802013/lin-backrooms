@@ -1,0 +1,1282 @@
+/* =====================================================================
+   【模块十：关卡主题切换、状态重置与主渲染循环】
+   ===================================================================== */
+const _cellTint = new THREE.Color();
+const _frustum = new THREE.Frustum();
+const _projScreenMatrix = new THREE.Matrix4();
+const _lightSphere = new THREE.Sphere(new THREE.Vector3(), 1.5);
+let currentLevel = 0;
+let levelStartTime = 0;
+// === “切出（No-clip）”虚空坠落撕裂转场系统 ===
+let isNoclipping = false;
+let noclipProgress = 0;
+
+function playNoclipGlitchAudio() {
+  if (typeof audioCtx === 'undefined' || !audioCtx) return;
+  try {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+
+    // 1. 电子信号撕裂高频错位声
+    const osc1 = audioCtx.createOscillator();
+    const g1 = audioCtx.createGain();
+    osc1.type = 'sawtooth';
+    osc1.frequency.setValueAtTime(520, t);
+    osc1.frequency.exponentialRampToValueAtTime(55, t + 1.4);
+    g1.gain.setValueAtTime(0.28, t);
+    g1.gain.exponentialRampToValueAtTime(0.001, t + 1.45);
+    osc1.connect(g1);
+    g1.connect(audioCtx.destination);
+    osc1.start(t);
+    osc1.stop(t + 1.5);
+
+    // 2. 虚空下坠失重白噪呼啸声
+    const dur = 1.6;
+    const buf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * dur), audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = buf;
+
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(900, t);
+    filter.frequency.exponentialRampToValueAtTime(140, t + dur);
+    filter.Q.setValueAtTime(2.5, t);
+
+    const g2 = audioCtx.createGain();
+    g2.gain.setValueAtTime(0.01, t);
+    g2.gain.linearRampToValueAtTime(0.35, t + 0.4);
+    g2.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    noise.connect(filter);
+    filter.connect(g2);
+    g2.connect(audioCtx.destination);
+    noise.start(t);
+  } catch (e) {}
+}
+
+function triggerNoclipTransition() {
+  if (isNoclipping) return;
+  isNoclipping = true;
+  noclipProgress = 0;
+  if (typeof noclipWallPool !== 'undefined') {
+    noclipWallPool.forEach(s => { s.active = false; s.mesh.visible = false; });
+  }
+  playNoclipGlitchAudio();
+}
+
+function updateChunkCulling() {}
+var PILLAR_SCALE = 0.35;
+function applyLevelTheme(level) {
+  currentLevel = level;
+  const hudTitle = document.querySelector('#hud .hud-box div:first-child');
+  if (hudTitle) hudTitle.innerText = `REC ● LEVEL ${level}`;
+
+      if (level === 0) {
+    if (!scene.background) scene.background = new THREE.Color(0x1f1c12);
+    else scene.background.setHex(0x1f1c12);
+    if (scene.fog) scene.fog.color.setHex(0x1f1c12);
+    ambientLight.color.setHex(0xf5eccd);
+    ambientLight.intensity = 0.16;
+    if (typeof hemiLight !== 'undefined') {
+      hemiLight.color.setHex(0xfff8de);
+      hemiLight.groundColor.setHex(0xd8cca6);
+      hemiLight.intensity = 0.22;
+    }
+    lightPanelMat.color.setHex(0xfff6d6);
+    wallMat.map = createWallpaperTexture();
+    wallMat.color.setHex(0xfff2c2);
+    floorMat.map = createCarpetTexture();
+    floorMat.color.setHex(0xe8d9a8);
+    floorMat.emissive.setHex(0x1a160a);
+  } else {
+    if (!scene.background) scene.background = new THREE.Color(0x080b10);
+    else scene.background.setHex(0x080b10);
+    if (scene.fog) scene.fog.color.setHex(0x080b10);
+    ambientLight.color.setHex(0x778899);
+    ambientLight.intensity = 0.28;
+    if (typeof hemiLight !== 'undefined') {
+      hemiLight.color.setHex(0xb8d4ff);
+      hemiLight.groundColor.setHex(0x2a3340);
+      hemiLight.intensity = 0.32;
+    }
+    lightPanelMat.color.setHex(0x99bbdd);
+    wallMat.map = createLevel1WallTexture();
+    wallMat.color.setHex(0xffffff);
+    floorMat.map = createLevel1FloorTexture();
+    floorMat.color.setHex(0xffffff);
+    floorMat.emissive.setHex(0x121820);
+  }
+
+
+  wallMat.needsUpdate = true;
+  floorMat.needsUpdate = true;
+}
+
+// 加载指定关卡的独立迷宫布局（Level 0 每次都会重新随机生成 25×25 大迷宫！）
+window.mazeLightNodes = []; // 记录全图每盏灯的 { x, z, idx }，供锥形视野裁剪使用
+function loadMazeLayout(level) {
+    window.mazeLightNodes = [];
+  if (level === 0) {
+    generateRandomLevel0Maze();
+  } else {
+    for (let r = 0; r !== ROWS; r++) {
+      for (let c = 0; c !== COLS; c++) {
+        MAZE[r][c] = MAZE_LEVEL1[r][c];
+      }
+    }
+  }
+
+  let wIdx = 0;
+  let sdIdx = 0;
+   let pIdx = 0;
+  let fgIdx = 0;
+  let lcIdx = 0;
+ 
+  const chunkLightCounts = {};
+  const CHUNK_BLOCKS = 6;
+  const MAX_LIGHTS_PER_CHUNK = 8; // 从 2 提高到 11，让迷宫里的灯更充足
+  const hasLight = Array.from({ length: ROWS }, () => Array(COLS).fill(false)); // 记录已刷灯的位置
+
+
+  const validTapeCells = new Array();
+
+  for (let r = 0; r !== ROWS; r++) {
+    for (let c = 0; c !== COLS; c++) {
+      const cell = MAZE[r][c];
+      LIT_CELLS[r][c] = (cell === 0);
+
+      if (cell === 1 || cell === 2) {
+        dummy.position.set(c * CELL_SIZE, WALL_HEIGHT / 2, r * CELL_SIZE);
+        const pScale = cell === 2 ? (level === 1 ? 0.62 : PILLAR_SCALE) : 1;
+        dummy.scale.set(pScale, 1, pScale);
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        wallInstanced.setMatrixAt(wIdx, dummy.matrix);
+        wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
+        wIdx++;
+      } else if (cell === 3) {
+        const isHorizontalGap = (MAZE[r][c - 1] === 0 && MAZE[r][c + 1] === 0);
+        const halfPiece = (CELL_SIZE - 0.35) / 2;
+        const offset = halfPiece / 2 + 0.175;
+
+        dummy.position.set(
+          c * CELL_SIZE + (isHorizontalGap ? 0 : -offset),
+          WALL_HEIGHT / 2,
+          r * CELL_SIZE + (isHorizontalGap ? -offset : 0)
+        );
+        dummy.scale.set(
+          isHorizontalGap ? 1 : halfPiece / CELL_SIZE,
+          1,
+          isHorizontalGap ? halfPiece / CELL_SIZE : 1
+        );
+        dummy.rotation.set(0, 0, 0);
+        dummy.updateMatrix();
+        wallInstanced.setMatrixAt(wIdx, dummy.matrix);
+        wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
+        wIdx++;
+
+        dummy.position.set(
+          c * CELL_SIZE + (isHorizontalGap ? 0 : offset),
+          WALL_HEIGHT / 2,
+          r * CELL_SIZE + (isHorizontalGap ? offset : 0)
+        );
+        dummy.updateMatrix();
+        wallInstanced.setMatrixAt(wIdx, dummy.matrix);
+        wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
+        wIdx++;
+      } else if (cell === 0) {
+        const inManilaZone = (level === 0) &&
+          Math.max(c, 19) === c && Math.min(c, 21) === c &&
+          Math.max(r, 19) === r && Math.min(r, 21) === r;
+
+           const chunkKey = `${Math.floor(r / CHUNK_BLOCKS)}_${Math.floor(c / CHUNK_BLOCKS)}`;
+        const usedInChunk = chunkLightCounts[chunkKey] || 0;
+        // 检查上下左右 4 个方向相邻格子是否已经有灯
+        const hasAdjacentLight =
+          (r > 0 && hasLight[r - 1][c]) ||
+          (r + 1 < ROWS && hasLight[r + 1][c]) ||
+          (c > 0 && hasLight[r][c - 1]) ||
+          (c + 1 < COLS && hasLight[r][c + 1]);
+
+        if (LIT_CELLS[r][c] && !inManilaZone && usedInChunk < MAX_LIGHTS_PER_CHUNK && !hasAdjacentLight) {
+          chunkLightCounts[chunkKey] = usedInChunk + 1;
+          hasLight[r][c] = true; // 标记当前格子已刷灯，周围4格将自动避开
+
+
+          // 1. 天花板荧光灯板
+          dummy.position.set(c * CELL_SIZE, WALL_HEIGHT - 0.01, r * CELL_SIZE);
+          dummy.rotation.set(Math.PI / 2, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          panelInstanced.setMatrixAt(pIdx, dummy.matrix);
+          window.mazeLightNodes.push({ x: c * CELL_SIZE, z: r * CELL_SIZE, idx: pIdx });
+          panelInstanced.setColorAt(pIdx, _cellTint.setRGB(1, 1, 1));
+          pIdx++;
+
+          // 2. 地板光晕贴图
+          dummy.position.set(c * CELL_SIZE, 0.012, r * CELL_SIZE);
+          dummy.rotation.set(-Math.PI / 2, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          floorGlowInstanced.setMatrixAt(fgIdx, dummy.matrix);
+          floorGlowInstanced.setColorAt(fgIdx, _cellTint.setRGB(1, 1, 1));
+          fgIdx++;
+
+          // 3. 连接顶灯到地板贴图的体积光锥
+          if (typeof lightConeInstanced !== 'undefined') {
+            dummy.position.set(c * CELL_SIZE, WALL_HEIGHT * 0.5, r * CELL_SIZE);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            lightConeInstanced.setMatrixAt(lcIdx, dummy.matrix);
+            lightConeInstanced.setColorAt(lcIdx, _cellTint.setRGB(1, 1, 1));
+            lcIdx++;
+          }
+        }
+
+
+        const distFromSpawn = Math.hypot(c - 4, r - 4);
+        if (Math.max(distFromSpawn, 5) === distFromSpawn && !inManilaZone && !(r === 23 && c === 23)) {
+          validTapeCells.push({ x: c * CELL_SIZE, z: r * CELL_SIZE });
+        }
+      }
+    }
+  }
+
+  wallInstanced.count = wIdx;
+    panelInstanced.count = pIdx;
+  panelInstanced.instanceMatrix.needsUpdate = true;
+  if (panelInstanced.instanceColor) panelInstanced.instanceColor.needsUpdate = true;
+
+  floorGlowInstanced.count = fgIdx;
+  floorGlowInstanced.instanceMatrix.needsUpdate = true;
+  if (floorGlowInstanced.instanceColor) floorGlowInstanced.instanceColor.needsUpdate = true;
+
+  if (typeof lightConeInstanced !== 'undefined') {
+    lightConeInstanced.count = lcIdx;
+    lightConeInstanced.instanceMatrix.needsUpdate = true;
+    if (lightConeInstanced.instanceColor) lightConeInstanced.instanceColor.needsUpdate = true;
+  }
+
+  floorGlowInstanced.count = fgIdx;
+  shadowDecalInstanced.count = sdIdx;
+  wallInstanced.instanceMatrix.needsUpdate = true;
+  if (wallInstanced.instanceColor) wallInstanced.instanceColor.needsUpdate = true;
+  panelInstanced.instanceMatrix.needsUpdate = true;
+  if (panelInstanced.instanceColor) panelInstanced.instanceColor.needsUpdate = true;
+  if (floorGlowInstanced.instanceColor) floorGlowInstanced.instanceColor.needsUpdate = true;
+  floorGlowInstanced.instanceMatrix.needsUpdate = true;
+  shadowDecalInstanced.instanceMatrix.needsUpdate = true;
+  // 3. Level 0 隐藏出口铁门，改为随机选定一处“低频闪烁切出墙”；Level 1 保留出口铁门
+  if (level === 0) {
+    exitDoorGroup.visible = false;
+    exitGlow.visible = false;
+
+    const wallCandidates = [];
+    for (let r = 2; r < ROWS - 2; r++) {
+      for (let c = 2; c < COLS - 2; c++) {
+        if (MAZE[r][c] === 1) {
+          const hasOpen = (MAZE[r - 1][c] === 0 || MAZE[r + 1][c] === 0 || MAZE[r][c - 1] === 0 || MAZE[r][c + 1] === 0);
+          const notManila = !(r >= 17 && r <= 23 && c >= 17 && c <= 23);
+          if (hasOpen && notManila) wallCandidates.push({ r, c });
+        }
+      }
+    }
+       // 第 214 ~ 219 行替换为：
+    window.allNoclipWallCandidates = wallCandidates;
+    if (typeof noclipWallPool !== 'undefined') {
+      noclipWallPool.forEach(slot => { slot.active = false; slot.mesh.visible = false; });
+    }
+
+  } else {
+    exitDoorGroup.visible = true;
+    exitGlow.visible = true;
+      window.allNoclipWallCandidates = [];
+    if (typeof noclipWallPool !== 'undefined') {
+      noclipWallPool.forEach(slot => { slot.active = false; slot.mesh.visible = false; });
+    }
+    exitPos.set(3 * CELL_SIZE, 0, 0.58 * CELL_SIZE);
+    exitDoorGroup.position.copy(exitPos);
+    exitDoorGroup.rotation.y = 0;
+    exitGlow.position.set(3 * CELL_SIZE, 2.5, 1.2 * CELL_SIZE);
+  }
+
+
+  if (typeof manilaDoors !== 'undefined') {
+    manilaDoors.forEach(d => {
+      d.open = false;
+      d.angle = 0;
+      d.hinge.rotation.y = 0;
+      d.root.visible = (level === 0);
+    });
+  }
+  if (typeof syncManilaRoomLight === 'function') syncManilaRoomLight(level);
+}
+
+const worldPickups = [];
+
+
+ function spawnManilaLoot(centerX, centerZ) {
+  worldPickups.forEach(p => scene.remove(p.mesh));
+  worldPickups.length = 0;
+  if (currentLevel !== 0) return;
+
+  // 1. 桌上的【战术手电筒 (2格)】——抬高到 y = 0.90，错开白纸，清晰可见！
+  const flGroup = new THREE.Group();
+  const bodyMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.032, 0.22, 12),
+    new THREE.MeshStandardMaterial({ color: 0x22252a, metalness: 0.8, roughness: 0.3 })
+  );
+  const headMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.048, 0.034, 0.06, 12),
+    new THREE.MeshStandardMaterial({ color: 0x99aabb, metalness: 0.9, roughness: 0.2, emissive: 0xfff2cc, emissiveIntensity: 0.35 })
+  );
+  headMesh.position.y = 0.12;
+  flGroup.add(bodyMesh, headMesh);
+  flGroup.position.set(centerX + 0.32, 0.90, centerZ + 0.25); // 放在圆桌右前方空位，高于桌面 0.86
+  flGroup.rotation.set(0, 0.5, Math.PI / 2);
+  scene.add(flGroup);
+  worldPickups.push({ itemId: 'flashlight', label: '战术手电 (2格)', mesh: flGroup, picked: false });
+
+  // 2. 桌上的【杏仁水 (2格)】——高度 y = 0.98 稳稳立在桌面上
+  const bottleMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.055, 0.065, 0.23, 12),
+    new THREE.MeshStandardMaterial({ color: 0xc8d4e0, metalness: 0.75, roughness: 0.25, emissive: 0x99ccff, emissiveIntensity: 0.22 })
+  );
+  bottleMesh.position.set(centerX + 0.12, 0.98, centerZ - 0.32);
+  scene.add(bottleMesh);
+  worldPickups.push({ itemId: 'almond_water', label: '杏仁水 (2格)', mesh: bottleMesh, picked: false });
+
+  // 3. 桌上的【碱性电池 (1格)】——抬高到 y = 0.89，不再陷进桌板
+  const batMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.032, 0.13, 10),
+    new THREE.MeshStandardMaterial({ color: 0xd4a017, metalness: 0.6, roughness: 0.3, emissive: 0xffd700, emissiveIntensity: 0.25 })
+  );
+  batMesh.position.set(centerX - 0.35, 0.89, centerZ - 0.28);
+  batMesh.rotation.z = Math.PI / 2;
+  scene.add(batMesh);
+  worldPickups.push({ itemId: 'battery', label: '碱性电池 (1格)', mesh: batMesh, picked: false });
+
+  // 4. 椅子旁空地上的【流浪者背包】——移出桌底，放在圆桌右后方地面上清晰可见
+  const bagMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.42, 0.30, 0.26),
+    new THREE.MeshStandardMaterial({ color: 0x4b5335, roughness: 0.8, emissive: 0x556b2f, emissiveIntensity: 0.2 })
+  );
+  bagMesh.position.set(centerX + 1.15, 0.16, centerZ + 0.85);
+  bagMesh.rotation.y = -0.5;
+  scene.add(bagMesh);
+  worldPickups.push({ itemId: 'backpack', label: '流浪者背包 (10格)', mesh: bagMesh, picked: false });
+    // 5. 桌上的【无菌绷带 (1格)】
+  const bandMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.06, 0.14),
+    new THREE.MeshStandardMaterial({ color: 0xf5f5f0, roughness: 0.7, emissive: 0xffffff, emissiveIntensity: 0.18 })
+  );
+  bandMesh.position.set(centerX - 0.36, 0.89, centerZ + 0.18);
+  scene.add(bandMesh);
+  worldPickups.push({ itemId: 'bandage', label: '无菌绷带 (1格)', mesh: bandMesh, picked: false });
+}
+
+
+function resetGame() {
+
+   // 每次重开 Level 0 时，在马尼拉房间圆桌上刷出战术手电、杏仁水、电池和流浪者背包
+  spawnManilaLoot(MANILA_TABLE_X, MANILA_TABLE_Z);
+
+  if (spawnInManilaTest && currentLevel === 0) {
+    camera.position.set((MANILA_C - 0.6) * CELL_SIZE, 1.65, (MANILA_R + 0.6) * CELL_SIZE);
+    yaw = -Math.PI * 0.75;
+  } else if (currentLevel === 1) {
+    camera.position.set(1 * CELL_SIZE, 1.65, 1 * CELL_SIZE);
+    yaw = Math.PI;
+  } else {
+    camera.position.set(4 * CELL_SIZE, 1.65, 4 * CELL_SIZE);
+    yaw = -Math.PI / 4;
+  }
+
+  pitch = 0;
+  stamina = 100;
+  collectedTapes = 0;
+  exitUnlocked = false;
+  exitDoorOpened = false;
+  flashlightOn = false;
+  flashlight.intensity = 0;
+
+  if (typeof playerGear !== 'undefined') {
+    playerGear.hands = [null, null];
+    playerGear.pockets = [null, null, null, null];
+    playerGear.bag = [];
+    equippedBackpack = null;
+    if (typeof syncHotbarAndPocketsUI === 'function') syncHotbarAndPocketsUI();
+  }
+
+  if (typeof pathDots !== 'undefined') {
+    pathDots.forEach(d => d.visible = false);
+  }
+
+  doorOpenAngle = 0;
+  doorHingeGroup.rotation.y = 0;
+  exitSignMat.color.setHex(0xff3333);
+  exitGlow.color.setHex(0xff2222);
+
+  const dangerEl = document.getElementById('danger-vignette');
+  if (dangerEl) dangerEl.style.boxShadow = 'inset 0 0 95px rgba(220, 0, 0, 0)';
+
+  purpleScreenTimer = 0;
+  const purpleResetEl = document.getElementById('purple-vignette');
+  if (purpleResetEl) purpleResetEl.style.boxShadow = 'inset 0 0 115px rgba(155, 30, 255, 0)';
+
+  sanity = 100;
+  thirst = 100;
+  hunger = 100;
+  isCollapsing = false;
+  isNoclipping = false;
+  noclipProgress = 0;
+  camera.fov = 72;
+  camera.updateProjectionMatrix();
+  renderer.domElement.style.filter = 'none';
+  renderer.domElement.style.transform = 'none';
+
+  collapseProgress = 0;
+  updateSanityUI();
+
+  const topLid = document.getElementById('eyelid-top');
+  const botLid = document.getElementById('eyelid-bottom');
+  if (topLid) topLid.style.height = '0%';
+  if (botLid) botLid.style.height = '0%';
+
+  if (typeof resetEntityForLevel === 'function') resetEntityForLevel(currentLevel);
+  levelStartTime = performance.now();
+  updateChunkCulling(true);
+}
+
+function startGame(targetLevel = 0, inManila = false) {
+  if (!window.accountState || !window.accountState.loggedIn) {
+    if (typeof window.showAuthModal === 'function') window.showAuthModal();
+    return;
+  }
+  initAudio();
+  spawnInManilaTest = inManila;
+  loadMazeLayout(targetLevel);
+  applyLevelTheme(targetLevel);
+  resetGame();
+  if (typeof window.loadPersonalData === 'function') window.loadPersonalData();
+  document.getElementById('start-screen').style.display = 'none';
+  document.getElementById('end-screen').style.display = 'none';
+  isPlaying = true;
+  if (renderer.domElement.requestPointerLock) {
+    try { renderer.domElement.requestPointerLock(); } catch (e) {}
+  }
+  if (inManila) {
+    showToast('测试传送：已直接出生在马尼拉安全屋！按 E 查看档案，推门即可出门');
+  } else {
+    showToast(targetLevel === 0 ? '已进入宽敞后室空间：寻找 5 卷录像带...' : '已进入 LEVEL 1 宜居地带：深入仓库寻找录像带！');
+  }
+}
+
+function endGame(win) {
+  isPlaying = false;
+  // 死亡或通关瞬间，强制隐藏交互提示框与背包弹窗
+  if (typeof interactPromptEl !== 'undefined' && interactPromptEl) {
+    interactPromptEl.style.display = 'none';
+    interactPromptEl.dataset.lastHtml = '';
+  }
+  if (typeof toggleInventory === 'function' && typeof isInventoryOpen !== 'undefined' && isInventoryOpen) {
+    toggleInventory(false);
+  }
+  if (document.exitPointerLock) {
+    try { document.exitPointerLock(); } catch (e) {}
+  }
+  const titleEl = document.getElementById('end-title');
+  const descEl = document.getElementById('end-desc');
+  const statsEl = document.getElementById('end-stats');
+  const nextBtn = document.getElementById('next-level-btn');
+
+  const elapsedSec = ((performance.now() - levelStartTime) / 1000).toFixed(1);
+  statsEl.innerText = `存活耗时：${elapsedSec} 秒 | 剩余体力：${Math.round(stamina)}%`;
+
+  if (win) {
+    titleEl.innerText = `REC ● 脱离成功：LEVEL ${currentLevel}`;
+    titleEl.style.color = '#00ff66';
+    if (currentLevel === 0) {
+      descEl.innerText = '你集齐了录像带并推开了绿色安全门，前方是阴冷的混凝土仓库...';
+      nextBtn.style.display = 'inline-block';
+    } else {
+      descEl.innerText = '太强了！你成功穿越了 LEVEL 1 宜居地带的黑暗追踪！';
+      nextBtn.style.display = 'none';
+    }
+    playBeep(660, 0.4, 0.15);
+  } else {
+    titleEl.innerText = `在 LEVEL ${currentLevel} 被实体吞噬`;
+    titleEl.style.color = '#ff4444';
+    descEl.innerText = '黑暗中的实体追上了你，再试一次吧。';
+    nextBtn.style.display = 'none';
+    playBeep(110, 0.6, 0.2);
+  }
+  document.getElementById('end-screen').style.display = 'flex';
+}
+
+document.getElementById('start-btn')?.addEventListener('click', () => startGame(0, false));
+document.getElementById('test-manila-btn')?.addEventListener('click', () => startGame(0, true));
+document.getElementById('direct-l1-btn')?.addEventListener('click', () => startGame(1));
+document.getElementById('next-level-btn')?.addEventListener('click', () => startGame(1));
+document.getElementById('restart-btn')?.addEventListener('click', () => startGame(currentLevel));
+
+const forwardVec = new THREE.Vector3();
+const rightVec = new THREE.Vector3();
+const moveDir = new THREE.Vector3();
+const toPlayerVec = new THREE.Vector3();
+
+let lastTime = performance.now();
+
+const pathDots = [];
+const dotGeo = new THREE.SphereGeometry(0.14, 8, 8);
+const dotMat = new THREE.MeshBasicMaterial({ color: 0x00ff66 });
+for (let i = 0; i < 300; i++) {
+  const dot = new THREE.Mesh(dotGeo, dotMat);
+  dot.visible = false;
+  scene.add(dot);
+  pathDots.push(dot);
+}
+
+// === 拟真脚步声合成器（Level 0 沉闷潮湿短绒地毯 / Level 1 轻量清脆水泥步） ===
+function playFootstepSound(isRunning) {
+  if (typeof audioCtx === 'undefined' || !audioCtx) return;
+  try {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+    const isL0 = (currentLevel === 0);
+    const dur = isRunning ? (isL0 ? 0.11 : 0.08) : (isL0 ? 0.14 : 0.10);
+    const bufSize = Math.floor(audioCtx.sampleRate * dur);
+    const buffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * (isL0 ? 0.45 : 0.30)));
+    }
+
+    // 1. 鞋底接触面噪声（Level 0 截止频率压低至 240Hz 更闷，Level 1 音量整体调小）
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(isL0 ? 240 : 780, t);
+    filter.Q.setValueAtTime(isL0 ? 1.4 : 0.8, t);
+
+    const gain = audioCtx.createGain();
+    const vol = isL0
+      ? (isRunning ? 0.46 : 0.30)   // Level 0 保持足够音量但高频全滤除，听感厚实沉闷
+      : (isRunning ? 0.24 : 0.14);  // Level 1 音量调小一半，清脆克制不吵耳
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(audioCtx.destination);
+    noise.start(t);
+
+    // 2. 低频踏地闷响（Level 0 下潜到 62Hz 还原地毯吸音闷响，Level 1 同步调小）
+    const osc = audioCtx.createOscillator();
+    const oscGain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isL0 ? 62 : 105, t);
+    osc.frequency.exponentialRampToValueAtTime(isL0 ? 88 : 42, t + 0.08);
+    oscGain.gain.setValueAtTime(
+      isL0 ? (isRunning ? 0.36 : 0.24) : (isRunning ? 0.14 : 0.08),
+      t
+    );
+    oscGain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+    osc.connect(oscGain);
+    oscGain.connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + 0.085);
+  } catch (e) {}
+}
+
+
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+
+  updateFlashlightPhysics(now * 0.001, false);
+
+  if (!isPlaying) {
+      // 安全防御：渲染前自动隐藏任何 geometry 丢失或 count 为 0 的空网格，杜绝 isInterleavedBufferAttribute 刷屏报错
+   // 彻底拦截任何几何体顶点属性缺失或实例化矩阵未就绪的异常对象
+  scene.traverse(obj => {
+    if (obj.isMesh) {
+      const hasPos = obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position;
+      if (!hasPos) obj.visible = false;
+    }
+    if (obj.isInstancedMesh) {
+      if (!obj.instanceMatrix || obj.count <= 0) obj.visible = false;
+    }
+  });
+  renderer.render(scene, camera);
+    return;
+  }
+
+    if (typeof window.updateMultiplayerTick === 'function') {
+    window.updateMultiplayerTick(dt);
+  }
+
+
+    // === “切出（No-clip）”虚空坠落撕裂演出 ===
+  if (isNoclipping) {
+    noclipProgress = Math.min(1, noclipProgress + dt / 1.85);
+    const p = noclipProgress;
+
+    // 1. 穿模失重加速下坠（穿破地板坠入无尽黑暗）+ 镜头失控旋转拉伸
+    camera.position.y = 1.65 - (p * p) * 24.0;
+    camera.rotation.z = Math.sin(p * Math.PI * 5) * 0.35 * p;
+    camera.rotation.x = pitch + p * 0.75; // 视线被迫向下俯视无尽深渊
+    camera.fov = 72 + p * 46;             // 广角拉扯产生空间撕裂速度感
+    camera.updateProjectionMatrix();
+
+    // 2. 屏幕色差反相与故障撕裂抖动
+    const jitterX = (Math.random() - 0.5) * 28 * p;
+    const jitterY = (Math.random() - 0.5) * 18 * p;
+    const hue = Math.floor(p * 360);
+    const contrast = 100 + Math.floor(p * 180);
+    renderer.domElement.style.transform = `translate(${jitterX}px, ${jitterY}px) scale(${1 + p * 0.08})`;
+    renderer.domElement.style.filter = `contrast(${contrast}%) hue-rotate(${hue}deg) ${Math.random() < 0.25 ? 'invert(0.85)' : ''}`;
+
+    // 3. 坠入深渊最后 0.45 秒：眼皮迅速合拢吞没视野
+    const topLid = document.getElementById('eyelid-top');
+    const botLid = document.getElementById('eyelid-bottom');
+    const lidVal = p > 0.55 ? ((p - 0.55) / 0.45) * 55 : 0;
+    if (topLid) topLid.style.height = lidVal + '%';
+    if (botLid) botLid.style.height = lidVal + '%';
+
+    renderer.render(scene, camera);
+
+    // 4. 坠落结束：正式切入 Level 1（宜居地带）并上演苏醒睁眼效果！
+    if (noclipProgress >= 1) {
+      isNoclipping = false;
+      renderer.domElement.style.filter = 'none';
+      renderer.domElement.style.transform = 'none';
+      camera.fov = 72;
+      camera.updateProjectionMatrix();
+
+      startGame(1, false);
+      showToast('现实重构完成：你已切出至 LEVEL 1（宜居地带）');
+
+      // 在 Level 1 地面缓缓睁开双眼
+      if (topLid) topLid.style.height = '55%';
+      if (botLid) botLid.style.height = '55%';
+      let wakeTimer = 0;
+      const wakeInterval = setInterval(() => {
+        wakeTimer += 0.05;
+        const openPct = Math.max(0, 55 * (1 - wakeTimer / 1.2));
+        if (topLid) topLid.style.height = openPct + '%';
+        if (botLid) botLid.style.height = openPct + '%';
+        if (wakeTimer >= 1.2) clearInterval(wakeInterval);
+      }, 30);
+    }
+    return;
+  }
+ 
+  camera.rotation.y = yaw;
+  camera.rotation.x = pitch;
+
+  let forwardInput = joyMoveY, strafeInput = joyMoveX;
+    if (window.mpState && window.mpState.isDowned) {
+    forwardInput *= 0.12;
+    strafeInput *= 0.12;
+  }
+  if (keys['KeyW'] || keys['ArrowUp']) forwardInput += 1;
+  if (keys['KeyS'] || keys['ArrowDown']) forwardInput -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) strafeInput += 1;
+  if (keys['KeyA'] || keys['ArrowLeft']) strafeInput -= 1;
+
+  if (touchSprint && stamina <= 5) {
+    touchSprint = false;
+    btnSprint.classList.remove('sprint-on');
+    btnSprint.innerText = '冲刺';
+  }
+
+  const wantsSprint = (keys['ShiftLeft'] || keys['ShiftRight'] || touchSprint) && forwardInput > 0.05;
+  let speed = 4.0;
+  if (wantsSprint && stamina > 5) {
+    speed = 6.9;
+    stamina = Math.max(0, stamina - 18 * dt);
+  } else {
+    stamina = Math.min(100, stamina + 15 * dt);
+  }
+
+  document.getElementById('stamina-bar').style.width = stamina + '%';
+    if (typeof updateEntityAssimilation === 'function') updateEntityAssimilation(dt);
+  if (typeof entityAssimilation !== 'undefined') {
+    if (entityAssimilation.weaknessTimer > 0) speed *= 0.55;
+    else if (entityAssimilation.isTransformed) speed *= 1.45;
+    else if (entityAssimilation.isHalfEntity) speed *= 1.15;
+  }
+
+
+  forwardVec.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+  rightVec.set(Math.cos(yaw), 0, -Math.sin(yaw));
+  moveDir.set(0, 0, 0)
+    .addScaledVector(forwardVec, forwardInput)
+    .addScaledVector(rightVec, strafeInput);
+
+  if (moveDir.lengthSq() > 0) {
+    moveDir.normalize();
+    const nextX = camera.position.x + moveDir.x * speed * dt;
+    const nextZ = camera.position.z + moveDir.z * speed * dt;
+    if (!checkWallCollision(nextX, camera.position.z)) camera.position.x = nextX;
+    if (!checkWallCollision(camera.position.x, nextZ)) camera.position.z = nextZ;
+    updateChunkCulling(false);
+
+    if (!inManilaRoom) {
+      const drainRate = wantsSprint ? 1.4 : 0.65;
+      thirst = Math.max(0, thirst - dt * 0.42 * drainRate);
+      hunger = Math.max(0, hunger - dt * 0.28 * drainRate);
+      if (thirst === 0 || hunger === 0) {
+        sanity = Math.max(0, sanity - dt * 1.2);
+      }
+      updateSanityUI();
+    }
+
+    const isRunning = speed > 4.0 && stamina > 3;
+    const targetFreq = isRunning ? 16 : 8;
+    const targetAmp = isRunning ? 0.15 : 0.045;
+    const targetRoll = isRunning ? 0.032 : 0;
+
+    const prevPhase = camera.userData.bobPhase || 0;
+    camera.userData.bobPhase = prevPhase + dt * targetFreq;
+    if (Math.floor(camera.userData.bobPhase / Math.PI) > Math.floor(prevPhase / Math.PI)) {
+      playFootstepSound(isRunning);
+    }
+    camera.userData.bobAmp = (camera.userData.bobAmp ?? 0.045) + (targetAmp - (camera.userData.bobAmp ?? 0.045)) * 0.15;
+    camera.userData.bobRoll = (camera.userData.bobRoll ?? 0) + (targetRoll - (camera.userData.bobRoll ?? 0)) * 0.15;
+
+    camera.position.y = 1.65 + Math.sin(camera.userData.bobPhase) * camera.userData.bobAmp;
+    camera.rotation.z = Math.cos(camera.userData.bobPhase * 0.5) * camera.userData.bobRoll;
+  } else {
+    camera.userData.bobAmp = 0.045;
+    camera.userData.bobRoll = 0;
+    camera.position.y += (1.65 - camera.position.y) * 1.65;
+    camera.rotation.z *= 0.85;
+  }
+
+  if (exitUnlocked) {
+    if (Math.min(doorOpenAngle, 1.85) === doorOpenAngle) {
+      doorOpenAngle = Math.min(1.85, doorOpenAngle + dt * 1.1);
+      doorHingeGroup.rotation.y = -doorOpenAngle;
+    }
+    const distToExit = Math.hypot(camera.position.x - exitPos.x, camera.position.z - exitPos.z);
+    if (Math.min(distToExit, 1.35) === distToExit) {
+      endGame(true);
+      return;
+    }
+  }
+
+  // === 1. 马尼拉安全屋与档案交互检测（Level 0 正常生效） ===
+  manilaGroup.visible = (currentLevel === 0);
+  const nowInManila = isInsideManilaRoom(camera.position.x, camera.position.z);
+  if (nowInManila && !inManilaRoom) {
+    showToast('已进入“马尼拉房间”安全屋（按 E 阅读桌上的 M.E.G. 档案）');
+  }
+  inManilaRoom = nowInManila;
+
+  if (inManilaRoom) {
+    sanity = Math.min(100, sanity + 1 * dt);
+    updateSanityUI();
+    hallucinationTimer = Math.max(hallucinationTimer, 15);
+  }
+
+  canReadMegDoc = false;
+  if (inManilaRoom && !isReadingDoc && typeof megDocMesh !== 'undefined' && megDocMesh) {
+    const docWorldPos = new THREE.Vector3();
+    megDocMesh.getWorldPosition(docWorldPos);
+    if (camera.position.distanceTo(docWorldPos) <= 2.8) {
+      interactRaycaster.setFromCamera(screenCenter, camera);
+      const hits = interactRaycaster.intersectObject(megDocMesh, true);
+      if (hits.length > 0) {
+        canReadMegDoc = true;
+      }
+    }
+  }
+  if (typeof docMat !== 'undefined') {
+    docMat.color.setHex(canReadMegDoc ? 0xffffff : 0xfff2cc);
+  }
+
+    // === 2. 调用独立实体管理器驱动追踪 AI（Level 0 自动跳过无实体） ===
+  if (typeof updateEntityAI === 'function' && updateEntityAI(dt)) return;
+  pathDots.forEach(d => d.visible = false);
+ 
+   // 驱动马尼拉安全屋 4 扇独立木门旋转、推挤与准星检测
+  window.activeManilaDoor = null;
+  if (currentLevel === 0 && typeof manilaDoors !== 'undefined') {
+    const doorRoots = manilaDoors.map(d => d.root);
+    for (const d of manilaDoors) {
+      d.root.visible = true;
+      const targetAngle = d.open ? 1.55 : 0;
+      d.angle += (targetAngle - d.angle) * Math.min(1, dt * 8);
+      d.hinge.rotation.y = d.angle;
+      if (typeof pushPlayerFromDoor === 'function') {
+        pushPlayerFromDoor(d.root, d.hinge, 1.10, 0.08);
+      }
+    }
+    interactRaycaster.setFromCamera(screenCenter, camera);
+    const hits = interactRaycaster.intersectObjects([...doorRoots, wallInstanced, manilaGroup], true);
+    if (hits.length > 0 && hits[0].distance < 2.6) {
+      let obj = hits[0].object;
+      while (obj) {
+        const found = manilaDoors.find(d => d.root === obj);
+        if (found) { window.activeManilaDoor = found; break; }
+        obj = obj.parent;
+      }
+    }
+  }
+
+  // === Level 0 随机切出墙低频闪烁与触碰切出判定 ===
+   // === Level 0 多切出点池：开局 1 分钟后刷出 5 个覆盖整面墙且全图均匀分散的雪花屏切出点 ===
+  if (currentLevel === 0 && window.allNoclipWallCandidates && window.allNoclipWallCandidates.length > 0 && typeof noclipWallPool !== 'undefined') {
+    const survivedMs = now - levelStartTime;
+    if (survivedMs >= 60000) {
+      if (typeof noclipBaseTex !== 'undefined' && noclipBaseTex.updateStaticNoise) {
+        noclipBaseTex.updateStaticNoise();
+      }
+
+      for (const slot of noclipWallPool) {
+        if (!slot.active || (now - slot.spawnTime > slot.lifeMs)) {
+          // 1. 先过滤掉距离玩家 18 米以内的墙块
+          const farCandidates = window.allNoclipWallCandidates.filter(w => {
+            const wx = w.c * CELL_SIZE;
+            const wz = w.r * CELL_SIZE;
+            return Math.hypot(wx - camera.position.x, wz - camera.position.z) > 18;
+          });
+          const poolList = farCandidates.length > 0 ? farCandidates : window.allNoclipWallCandidates;
+
+          // 2. 最大最小距离法，保证 5 个切出点在全图均匀分散
+          let bestPicked = poolList[Math.floor(Math.random() * poolList.length)];
+          let bestMinDist = -1;
+          for (let attempt = 0; attempt < 15; attempt++) {
+            const cand = poolList[Math.floor(Math.random() * poolList.length)];
+            const cx = cand.c * CELL_SIZE;
+            const cz = cand.r * CELL_SIZE;
+            let minDistToOthers = Infinity;
+            for (const other of noclipWallPool) {
+              if (other !== slot && other.active) {
+                const d = Math.hypot(cx - other.mesh.position.x, cz - other.mesh.position.z);
+                if (d < minDistToOthers) minDistToOthers = d;
+              }
+            }
+            if (minDistToOthers > bestMinDist) {
+              bestMinDist = minDistToOthers;
+              bestPicked = cand;
+            }
+          }
+
+          let ox = 0, oz = 0, rotY = 0;
+          if (bestPicked.r + 1 < ROWS && MAZE[bestPicked.r + 1][bestPicked.c] === 0) { oz = CELL_SIZE * 0.508; rotY = 0; }
+          else if (bestPicked.r - 1 >= 0 && MAZE[bestPicked.r - 1][bestPicked.c] === 0) { oz = -CELL_SIZE * 0.508; rotY = Math.PI; }
+          else if (bestPicked.c + 1 < COLS && MAZE[bestPicked.r][bestPicked.c + 1] === 0) { ox = CELL_SIZE * 0.508; rotY = Math.PI / 2; }
+          else if (bestPicked.c - 1 >= 0 && MAZE[bestPicked.r][bestPicked.c - 1] === 0) { ox = -CELL_SIZE * 0.508; rotY = -Math.PI / 2; }
+
+          slot.mesh.position.set(bestPicked.c * CELL_SIZE + ox, WALL_HEIGHT * 0.5, bestPicked.r * CELL_SIZE + oz);
+          slot.mesh.rotation.y = rotY;
+          slot.mesh.visible = true;
+          slot.active = true;
+          slot.spawnTime = now;
+          slot.lifeMs = 25000 + Math.random() * 20000;
+        }
+
+        const remainMs = slot.lifeMs - (now - slot.spawnTime);
+        if (remainMs < 4000) {
+          slot.mat.opacity = Math.sin(now * 0.025) > 0 ? 0.95 : 0.15;
+        } else {
+          slot.mat.opacity = 0.92;
+        }
+
+        // 水平距离判定：贴近整面墙任意位置即触发切出至 Level 1
+        const horizDist = Math.hypot(camera.position.x - slot.mesh.position.x, camera.position.z - slot.mesh.position.z);
+        if (horizDist < 1.55) {
+          triggerNoclipTransition(1);
+          return;
+        }
+      }
+    } else {
+      for (const slot of noclipWallPool) {
+        slot.active = false;
+        slot.mesh.visible = false;
+      }
+    }
+  }
+
+  if (currentLevel === 0) {
+    hallucinationTimer -= dt;
+    if (Math.max(hallucinationTimer, 0) === 0) {
+      triggerRandomHallucination();
+      hallucinationTimer = 22 + Math.random() * 15;
+    }
+
+       showDoorPrompt = false;
+    window.activeFakeDoor = false;
+    if (fakeDoorGroup && fakeDoorGroup.visible) {
+      if (now - fakeDoorSpawnTime > 12000) {
+        fakeDoorGroup.visible = false;
+      } else if (camera.position.distanceTo(fakeDoorGroup.position) < 3.2) {
+        interactRaycaster.setFromCamera(screenCenter, camera);
+        const fHits = interactRaycaster.intersectObjects([fakeDoorGroup, wallInstanced, manilaGroup], true);
+        if (fHits.length > 0 && fHits[0].distance < 2.8) {
+          let hitObj = fHits[0].object;
+          while (hitObj) {
+            if (hitObj === fakeDoorGroup) {
+              showDoorPrompt = true;
+              window.activeFakeDoor = true;
+              break;
+            }
+            hitObj = hitObj.parent;
+          }
+        }
+      }
+    }
+
+    if (typeof exitPos !== 'undefined' && exitDoorGroup.visible) {
+      const distToExit = Math.hypot(camera.position.x - exitPos.x, camera.position.z - exitPos.z);
+      if (!exitDoorOpened && distToExit < 3.2) {
+        interactRaycaster.setFromCamera(screenCenter, camera);
+        const eHits = interactRaycaster.intersectObjects([exitDoorGroup, wallInstanced], true);
+        if (eHits.length > 0 && eHits[0].distance < 2.8) {
+          let hitObj = eHits[0].object;
+          while (hitObj) {
+            if (hitObj === exitDoorGroup) {
+              showDoorPrompt = true;
+              break;
+            }
+            hitObj = hitObj.parent;
+          }
+        }
+      }
+      if (exitDoorOpened) {
+        if (doorOpenAngle < 1.85) {
+          doorOpenAngle = Math.min(1.85, doorOpenAngle + dt * 1.15);
+          doorHingeGroup.rotation.y = -doorOpenAngle;
+          if (typeof pushPlayerFromDoor === 'function') {
+            pushPlayerFromDoor(exitDoorGroup, doorHingeGroup, 1.10, 0.08);
+          }
+        }
+        if (distToExit < 1.35) { endGame(true); return; }
+      }
+    }
+
+
+       // 准星射线精准检测桌上/地上可拾取的 3D 物资（指哪拿哪）
+    window.hoveredPickup = null;
+    const activePickups = worldPickups.filter(p => !p.picked && camera.position.distanceTo(p.mesh.position) < 2.8);
+    if (activePickups.length > 0) {
+      interactRaycaster.setFromCamera(screenCenter, camera);
+      const pickupMeshes = activePickups.map(p => p.mesh);
+      const pHits = interactRaycaster.intersectObjects(pickupMeshes, true);
+      if (pHits.length > 0) {
+        let hitObj = pHits[0].object;
+        while (hitObj) {
+          const found = activePickups.find(p => p.mesh === hitObj);
+          if (found) {
+            window.hoveredPickup = found;
+            break;
+          }
+          hitObj = hitObj.parent;
+        }
+      }
+    }
+
+
+    const kbdStyle = 'display:inline-block;padding:1px 7px;margin-right:6px;background:#fff6d6;color:#14120c;border-radius:3px;font-weight:bold;box-shadow:0 2px 0 #9e9474;';
+    if (interactPromptEl) {
+      let nextHtml = '';
+       if (window.hoveredPickup) {
+      nextHtml = `<kbd style="${kbdStyle}">E</kbd>拾取 ${window.hoveredPickup.label}`;
+    } else if (canReadMegDoc) {
+      nextHtml = `<kbd style="${kbdStyle}">E</kbd>阅读档案`;
+    } else if (window.activeManilaDoor) {
+      nextHtml = `<kbd style="${kbdStyle}">E</kbd>${window.activeManilaDoor.open ? '关' : '开'}`;
+    } else if (showDoorPrompt) {
+      nextHtml = `<kbd style="${kbdStyle}">E</kbd>开`;
+    }
+
+
+      if (nextHtml) {
+        if (interactPromptEl.dataset.lastHtml !== nextHtml) {
+          interactPromptEl.innerHTML = nextHtml;
+          interactPromptEl.dataset.lastHtml = nextHtml;
+        }
+        interactPromptEl.style.display = 'flex';
+      } else {
+        interactPromptEl.style.display = 'none';
+        interactPromptEl.dataset.lastHtml = '';
+      }
+    }
+}
+
+   // === 邻近区块保护 + 锥形视野裁剪双重判定（防止低头灭灯） ===
+  if (window.mazeLightNodes && window.mazeLightNodes.length > 0 && panelInstanced.instanceColor) {
+    camera.updateMatrixWorld();
+    _projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    _frustum.setFromProjectionMatrix(_projScreenMatrix);
+
+    if (!window.faultyLightIndices || window.faultyLightIndices.length === 0) {
+      window.faultyLightIndices = Array.from({ length: 4 }, () => Math.floor(Math.random() * window.mazeLightNodes.length));
+      window.faultyTimer = 0;
+    }
+    window.faultyTimer += dt;
+    if (window.faultyTimer > 8.0) {
+      window.faultyTimer = 0;
+      window.faultyLightIndices = Array.from({ length: 4 }, () => Math.floor(Math.random() * window.mazeLightNodes.length));
+    }
+
+    const visibleCandidates = [];
+    const LOCAL_SAFE_RADIUS = 9.5; // 角色周围约 2.5 个区块内强制保持照明（低头看地绝不灭灯）
+    const MAX_VIEW_DIST = 24.0;    // 超出最大视距的远端区块灯具休眠
+
+    for (let i = 0; i < window.mazeLightNodes.length; i++) {
+      const node = window.mazeLightNodes[i];
+      const dist = Math.hypot(node.x - camera.position.x, node.z - camera.position.z);
+
+      // 1. 超出最大距离直接裁剪
+      if (dist > MAX_VIEW_DIST) {
+        panelInstanced.setColorAt(node.idx, _cellTint.setRGB(0.05, 0.05, 0.05));
+        continue;
+      }
+
+      // 2. 双重判定：在“邻近区块保护圈”内，或者在“摄像机锥形视野”内，均保持点亮！
+      const inLocalZone = dist <= LOCAL_SAFE_RADIUS;
+      _lightSphere.center.set(node.x, WALL_HEIGHT - 0.1, node.z);
+      const inViewFrustum = inLocalZone || _frustum.intersectsSphere(_lightSphere);
+
+      if (!inViewFrustum) {
+        panelInstanced.setColorAt(node.idx, _cellTint.setRGB(0.05, 0.05, 0.05));
+        continue;
+      }
+
+      const isFaulty = window.faultyLightIndices.includes(i);
+      const brightness = isFaulty ? (Math.random() > 0.35 ? 1.0 : 0.08) : 1.0;
+      panelInstanced.setColorAt(node.idx, _cellTint.setRGB(brightness, brightness, brightness));
+      visibleCandidates.push({ node, dist, brightness });
+    }
+    panelInstanced.instanceColor.needsUpdate = true;
+
+      // 隔墙视线检测辅助：判断玩家到灯具之间是否被实心墙阻挡
+    const isLightBlockedByWall = (lx, lz) => {
+      const steps = 6;
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        const cx = camera.position.x + (lx - camera.position.x) * t;
+        const cz = camera.position.z + (lz - camera.position.z) * t;
+        const gc = Math.round(cx / CELL_SIZE);
+        const gr = Math.round(cz / CELL_SIZE);
+        if (gr >= 0 && gr < ROWS && gc >= 0 && gc < COLS && MAZE[gr][gc] === 1) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // 3. 只把真实动态 PointLight 分配给“未被墙壁隔断”且距离最近的 4 盏灯
+    const unblockedLights = visibleCandidates.filter(item => !isLightBlockedByWall(item.node.x, item.node.z));
+    unblockedLights.sort((a, b) => a.dist - b.dist);
+
+    if (typeof dynamicPointLights !== 'undefined') {
+      for (let k = 0; k < dynamicPointLights.length; k++) {
+        const pl = dynamicPointLights[k];
+        const target = unblockedLights[k];
+        if (target) {
+          pl.position.set(target.node.x, WALL_HEIGHT * 0.52, target.node.z);
+          pl.distance = 9.0;
+          pl.decay = 1.85;
+          pl.intensity = target.brightness * 1.65;
+          pl.color.setHex(currentLevel === 0 ? 0xfff0b8 : 0xb8d4ff);
+        } else {
+          pl.intensity = 0;
+        }
+      }
+    }
+  }
+
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+requestAnimationFrame(animate);
+/* ================= 浓雾大厅与多槽位存档列表逻辑 ================= */
+const LOBBY_SAVES_KEY = 'br3d_lobby_save_slots_v1';
+window.activeSaveSlotId = null;
+
+function getLobbySaves() {
+  try {
+    const raw = localStorage.getItem(LOBBY_SAVES_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function setLobbySaves(list) {
+  try {
+    localStorage.setItem(LOBBY_SAVES_KEY, JSON.stringify(list));
+  } catch (e) {}
+}
+
+window.showLobbyStep = function (step) {
+  const entryBox = document.getElementById('lobby-entry-box');
+  const savesPanel = document.getElementById('lobby-saves-panel');
+  const modePanel = document.getElementById('lobby-mode-panel');
+  if (!entryBox || !savesPanel || !modePanel) return;
+
+  entryBox.style.display = (step === 'entry') ? 'block' : 'none';
+  savesPanel.style.display = (step === 'saves') ? 'block' : 'none';
+  modePanel.style.display = (step === 'mode') ? 'block' : 'none';
+
+  if (step === 'saves') {
+    renderLobbySaveList();
+  }
+};
+
+window.renderLobbySaveList = function () {
+  const container = document.getElementById('save-list-container');
+  if (!container) return;
+  const saves = getLobbySaves();
+
+  // 置顶的【全服公共后室世界】云端服务器入口
+  const publicCardHtml = `
+    <div class="save-slot-card" style="border: 1.5px solid #52ff7f; background: rgba(20, 42, 26, 0.82); margin-bottom: 10px;">
+      <div>
+        <div style="color: #9ce673; font-weight: bold; font-size: 14px;">🌐 全服公共后室世界 · <span style="font-size:12px; color:#ffe885;">全员共享物资 / 按层级自动分服</span></div>
+        <div style="color: #b8d4be; font-size: 12px; margin-top: 4px;">云端同步：拿走物资不重复刷新 · 退出精确坐标记忆</div>
+      </div>
+      <div style="display: flex; gap: 6px;">
+        <button class="action-btn" style="margin-top:0; padding:6px 16px; font-size:12px; background:#2b593c; border-color:#66cc88;" onclick="enterPublicWorld()">进入公共世界</button>
+      </div>
+    </div>
+  `;
+
+  if (saves.length === 0) {
+    container.innerHTML = publicCardHtml + `<div style="padding: 18px; color: #8c8468; font-size: 13px; border: 1px dashed rgba(200,190,120,0.25); border-radius: 4px;">暂无本地私人存档，可直接进入上方【全服公共后室世界】或点击下方【＋ 开始新游戏】</div>`;
+    return;
+  }
+
+  container.innerHTML = publicCardHtml + saves.map(s => {
+    const dateStr = new Date(s.updatedAt).toLocaleString();
+    const modeTag = s.mode === 'multi' ? '👥 多人存档' : '🚶 单人存档';
+    return `
+      <div class="save-slot-card">
+        <div>
+          <div style="color: #ffe885; font-weight: bold; font-size: 14px;">${s.name} · <span style="font-size:12px; color:#9ce673;">${modeTag}</span></div>
+          <div style="color: #9e967a; font-size: 12px; margin-top: 4px;">层级：LEVEL ${s.level} | 种子：#${s.seed} | ${dateStr}</div>
+        </div>
+        <div style="display: flex; gap: 6px;">
+          <button class="action-btn" style="margin-top:0; padding:6px 14px; font-size:12px;" onclick="loadLobbySaveSlot('${s.id}')">继续</button>
+          <button class="action-btn" style="margin-top:0; padding:6px 10px; font-size:12px; background:#4a2020; color:#ffaaaa;" onclick="deleteLobbySaveSlot('${s.id}')">删除</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+};
+
+window.startNewSaveGame = function (mode) {
+  const saves = getLobbySaves();
+  const newSeed = Math.floor(100000 + Math.random() * 900000);
+  const slotId = 'save_' + Date.now();
+  const slot = {
+    id: slotId,
+    name: `探索档案 #${saves.length + 1}`,
+    mode: mode, // 'solo' | 'multi'
+    level: 0,
+    seed: newSeed,
+    updatedAt: Date.now()
+  };
+  saves.unshift(slot);
+  setLobbySaves(saves);
+  window.activeSaveSlotId = slotId;
+
+  // 彻底清空新槽位的本地记录，确保新存档开局两手空空
+  localStorage.removeItem('br3d_personal_save_' + slotId);
+  localStorage.removeItem('br3d_world_backup_' + slotId);
+
+  if (typeof window.setMazeSeed === 'function') window.setMazeSeed(newSeed);
+  startGame(0, false);
+
+  if (mode === 'multi' && typeof window.hostMultiplayerRoom === 'function') {
+    window.hostMultiplayerRoom();
+  }
+};
+
+window.loadLobbySaveSlot = function (slotId) {
+  const saves = getLobbySaves();
+  const slot = saves.find(s => s.id === slotId);
+  if (!slot) return;
+  window.activeSaveSlotId = slot.id;
+  slot.updatedAt = Date.now();
+  setLobbySaves(saves);
+
+  if (typeof window.setMazeSeed === 'function') window.setMazeSeed(slot.seed);
+  startGame(slot.level || 0, false);
+
+  if (slot.mode === 'multi' && typeof window.hostMultiplayerRoom === 'function') {
+    window.hostMultiplayerRoom();
+  }
+};
+
+window.deleteLobbySaveSlot = function (slotId) {
+  localStorage.removeItem('br3d_personal_save_' + slotId);
+  localStorage.removeItem('br3d_world_backup_' + slotId);
+  const next = getLobbySaves().filter(s => s.id !== slotId);
+  setLobbySaves(next);
+  renderLobbySaveList();
+};
+window.returnToLobby = function () {
+  if (typeof window.pushCloudPlayerSave === 'function') window.pushCloudPlayerSave();
+  if (window.activeSaveSlotId === 'PUBLIC_WORLD_01' && typeof window.pushCloudLevelObjects === 'function') {
+    window.pushCloudLevelObjects(typeof currentLevel !== 'undefined' ? currentLevel : 0);
+  }
+  if (typeof window.savePersonalData === 'function') window.savePersonalData();
+  if (document.pointerLockElement) {
+    try { document.exitPointerLock(); } catch (e) {}
+  }
+  const pauseMenu = document.getElementById('pause-menu');
+  if (pauseMenu) pauseMenu.style.display = 'none';
+
+  isPlaying = false;
+  if (typeof isPaused !== 'undefined') isPaused = false;
+
+  // 断开当前联机房间，保留已登录账号状态与在线信标
+  if (window.mpState) {
+    window.mpState.isDowned = false;
+    window.mpState.isDeadSpectating = false;
+    window.mpState.wipeModalShown = false;
+    window.mpState.downedTimer = 60.0;
+    if (window.mpState.connections) {
+      for (const conn of window.mpState.connections.values()) { try { conn.close(); } catch (e) {} }
+      window.mpState.connections.clear();
+    }
+    if (window.mpState.remotePlayers && typeof scene !== 'undefined') {
+      for (const rec of window.mpState.remotePlayers.values()) { try { scene.remove(rec.mesh); } catch (e) {} }
+      window.mpState.remotePlayers.clear();
+    }
+    if (window.mpState.peer && !window.mpState.peer.destroyed) {
+      try { window.mpState.peer.destroy(); } catch (e) {}
+    }
+    window.mpState.peer = null;
+    window.mpState.mode = 'solo';
+    window.mpState.roomCode = '';
+  }
+
+  if (typeof window.playLobbyStaticSnow === 'function') {
+    window.playLobbyStaticSnow(450);
+  }
+  const startScreen = document.getElementById('start-screen');
+  if (startScreen) startScreen.style.display = 'flex';
+  if (typeof window.showLobbyStep === 'function') {
+    window.showLobbyStep('entry');
+  }
+};
+

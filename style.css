@@ -1,0 +1,713 @@
+/* =====================================================================
+   【模块一：CSS 界面与复古滤镜样式】
+   控制全屏画面、VHS录像带颗粒与暗角压迫感、以及顶部数据栏。
+   ===================================================================== */
+* { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  overflow: hidden; background-color: #020201;
+  font-family: "Courier New", Courier, monospace;
+}
+#game-canvas { display: block; width: 100%; height: 100%; }
+
+
+    /* 柔和边缘暗角遮罩（已移除影响画质的 VHS 横向扫描线） */
+    #vhs-overlay {
+      position: fixed; inset: 0; pointer-events: none; z-index: 5;
+      background: radial-gradient(circle, rgba(0,0,0,0.05) 48%, rgba(0,0,0,0.78) 100%);
+    }
+
+
+/* 被怪物追击时的屏幕边缘红色危险警报 */
+#danger-vignette {
+  position: fixed; inset: 0; pointer-events: none; z-index: 6;
+  box-shadow: inset 0 0 95px rgba(220, 0, 0, 0);
+  transition: box-shadow 0.15s ease-out;
+}
+
+/* 顶部状态信息栏（录像带数量、出口状态、帧率FPS） */
+#hud {
+  position: fixed; top: 14px; left: 14px; right: 14px;
+  width: auto; max-width: 100vw;
+  display: flex; justify-content: space-between; align-items: flex-start;
+  pointer-events: none; z-index: 10; font-size: 14px;
+}
+
+.hud-box {
+  background: rgba(18, 16, 10, 0.82);
+  color: #f0e6c8;
+  border: 1px solid rgba(210, 190, 120, 0.35);
+  padding: 8px 14px; border-radius: 6px;
+  line-height: 1.6; box-shadow: 0 2px 10px rgba(0,0,0,0.6);
+}
+
+#exit-status { color: #ff4444; font-weight: bold; }
+#exit-status.unlocked { color: #00ff66; text-shadow: 0 0 8px #00ff66; }
+
+/* 底部体力冲刺条 */
+#stamina-wrap {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  width: 220px; height: 10px; background: rgba(15, 15, 10, 0.8);
+  border: 1px solid rgba(180, 165, 80, 0.45); z-index: 10; pointer-events: none;
+}
+#stamina-bar { width: 100%; height: 100%; background: #c8be78; transition: width 0.08s linear; }
+
+/* 屏幕中央交互提示与准星 */
+#crosshair {
+  position: fixed; top: 50%; left: 50%; width: 4px; height: 4px;
+  background: rgba(255, 255, 220, 0.45); border-radius: 50%;
+  transform: translate(-50%, -50%); pointer-events: none; z-index: 10;
+}
+#toast-msg {
+  position: fixed; top: 24%; left: 50%; transform: translateX(-50%);
+  color: #fff; background: rgba(0, 0, 0, 0.85); padding: 8px 18px;
+  border-left: 3px solid #e6d870; font-size: 15px; opacity: 0;
+  transition: opacity 0.3s; pointer-events: none; z-index: 12;
+}
+
+/* 触屏端精简按钮（无虚拟摇杆，仅保留冲刺与手电按钮） */
+#mobile-controls {
+  position: fixed; bottom: 24px; right: 20px;
+  display: flex; flex-direction: column; gap: 12px; z-index: 15;
+}
+.touch-btn {
+  width: 62px; height: 62px; border-radius: 50%;
+  background: rgba(25, 23, 14, 0.72); border: 1px solid rgba(200, 190, 120, 0.5);
+  color: #d8ce88; font-size: 13px; font-weight: bold;
+  display: flex; align-items: center; justify-content: center;
+  touch-action: manipulation;
+}
+.touch-btn:active, .touch-btn.active { background: rgba(180, 165, 80, 0.45); color: #fff; }
+
+/* 开始/结束全屏遮罩弹窗 */
+.modal-screen {
+  position: fixed; inset: 0; background: rgba(3, 3, 2, 0.96);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: #d8ce88; text-align: center; padding: 24px; z-index: 30;
+}
+.modal-screen h1 { font-size: 30px; margin-bottom: 10px; letter-spacing: 2px; }
+.modal-screen p { max-width: 500px; line-height: 1.6; color: #aaa278; font-size: 14px; }
+.action-btn {
+  margin-top: 22px; padding: 12px 34px; font-size: 17px; font-weight: bold;
+  background: #c8be78; color: #111; border: none; border-radius: 4px; cursor: pointer;
+}
+.action-btn:hover { background: #e8de98; }
+#error-box { color: #ff5555; margin-top: 12px; font-size: 13px; max-width: 480px; }
+
+/* === SAN 归零闭眼倒地遮罩 === */
+.eyelid {
+  position: fixed; left: 0; width: 100%; height: 0%;
+  background: #000; z-index: 25; pointer-events: none;
+  box-shadow: 0 0 35px 18px #000;
+}
+#eyelid-top { top: 0; }
+#eyelid-bottom { bottom: 0; }
+
+/* === 虫鸣幻觉时的屏幕边缘泛紫精神干扰滤镜 === */
+#purple-vignette {
+  position: fixed; inset: 0; pointer-events: none; z-index: 7;
+  box-shadow: inset 0 0 110px rgba(155, 30, 255, 0);
+  transition: box-shadow 0.4s ease-out;
+}
+
+/* === 准星偏右上的 [E] 阅读交互提示 === */
+#interact-prompt {
+  position: fixed;
+  top: 43%;
+  left: 53%;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  background: rgba(15, 13, 10, 0.82);
+  color: #fff2cc;
+  border: 1px solid rgba(255, 224, 130, 0.7);
+  padding: 5px 11px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  z-index: 16;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+  cursor: pointer;
+  user-select: none;
+}
+#interact-prompt span.key-badge {
+  background: #e6d7b5;
+  color: #221d12;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 12px;
+}
+
+/* 暂停菜单全屏遮罩层 */
+#pause-menu {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.85);
+  z-index: 9999;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #e6d887;
+  font-family: monospace;
+}
+#pause-menu .menu-box {
+  border: 2px solid #8a7d3b;
+  background: #141208;
+  padding: 28px 36px;
+  text-align: center;
+  min-width: 260px;
+}
+#pause-menu h2 {
+  margin: 0 0 20px 0;
+  letter-spacing: 2px;
+}
+#pause-menu .menu-row {
+  margin: 16px 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+#pause-menu select, #pause-menu button {
+  background: #2b2714;
+  color: #fff;
+  border: 1px solid #8a7d3b;
+  padding: 8px 14px;
+  font-size: 14px;
+  cursor: pointer;
+}
+#pause-menu button.full-btn {
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px;
+}
+#pause-menu button:hover, #pause-menu select:hover {
+  background: #4a4322;
+}
+
+/* === 【全新】左上角无数值纯扇形 HUD（外环SAN / 中环口渴 / 内环饥饿 + 旁边实体消化扇环）=== */
+#survival-hud {
+  position: fixed;
+  top: 18px;
+  left: 18px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  pointer-events: none;
+  user-select: none;
+}
+/* === 【写实战术仪表盘】左上角 3 个独立小圆环（SAN / 口渴 / 饥饿）+ 实体消化圆盘 === */
+#survival-hud {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  user-select: none;
+}
+.gauge-ring {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, rgba(28, 26, 22, 0.92), rgba(10, 10, 10, 0.96));
+  border: 1.5px solid rgba(190, 175, 130, 0.28);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.85), inset 0 1px 3px rgba(0, 0, 0, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.gauge-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.gauge-center-icon {
+  font-size: 14px;
+  opacity: 0.82;
+  filter: grayscale(25%) drop-shadow(0 1px 2px #000);
+  z-index: 2;
+}
+
+/* 第 4 个：实体同化消化圆盘（略大一点，未吞噬时呈现休眠暗铁质感） */
+.digest-gauge-box {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, rgba(30, 20, 22, 0.92), rgba(10, 8, 9, 0.96));
+  border: 1.5px solid rgba(160, 110, 110, 0.35);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.85), inset 0 1px 3px rgba(0, 0, 0, 0.9);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.65;
+  transition: opacity 0.3s, border-color 0.3s;
+}
+.digest-gauge-box.active-entity {
+  opacity: 1;
+  border-color: rgba(220, 80, 80, 0.75);
+}
+@keyframes pulseHalfEntity {
+  0%, 100% { box-shadow: 0 0 6px rgba(185, 28, 28, 0.5), inset 0 0 6px rgba(185, 28, 28, 0.4); }
+  50% { box-shadow: 0 0 14px rgba(220, 38, 38, 0.9), inset 0 0 10px rgba(220, 38, 38, 0.7); }
+}
+.digest-gauge-box.half-entity-pulse {
+  animation: pulseHalfEntity 1.6s infinite ease-in-out;
+}
+
+/* 变身按钮（完全消化 100% 后浮现在消化圆盘正下方） */
+#btn-transform {
+  position: fixed;
+  top: 70px;
+  left: 174px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(32, 26, 16, 0.95), rgba(12, 10, 8, 0.98));
+  border: 1.5px solid rgba(212, 175, 55, 0.75);
+  color: #e6c86e;
+  font-size: 16px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 20;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.85);
+  transition: all 0.2s;
+}
+#btn-transform.transformed {
+  background: radial-gradient(circle, rgba(95, 20, 20, 0.95), rgba(35, 8, 8, 0.98));
+  border-color: #dc2626;
+  color: #fca5a5;
+  box-shadow: 0 0 14px rgba(220, 38, 38, 0.8);
+}
+#btn-transform:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  border-color: #444;
+  box-shadow: none;
+}
+
+/* 虚弱状态屏幕边缘灰暗滤镜 */
+#weakness-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  box-shadow: inset 0 0 120px rgba(10, 10, 12, 0);
+  transition: box-shadow 0.4s ease;
+}
+
+
+/* === 移动端左下角虚拟移动摇杆 === */
+#joystick-zone {
+  position: fixed;
+  bottom: 26px;
+  left: 26px;
+  width: 120px;
+  height: 120px;
+  border-radius: 50%;
+  background: rgba(25, 23, 14, 0.45);
+  border: 2px solid rgba(200, 190, 120, 0.45);
+  z-index: 20;
+  touch-action: none;
+}
+#joystick-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 48px;
+  height: 48px;
+  margin-top: -24px;
+  margin-left: -24px;
+  border-radius: 50%;
+  background: rgba(216, 206, 136, 0.78);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+#btn-sprint.sprint-on {
+  background: rgba(230, 210, 100, 0.85);
+  color: #14120a;
+  border-color: #fff;
+  box-shadow: 0 0 12px rgba(230, 210, 100, 0.7);
+}
+
+/* 1. 调整体力条高度，给下方 2 个快捷栏腾出位置 */
+#stamina-wrap {
+  bottom: 76px !important;
+}
+
+/* 2. 屏幕最左侧、与屏幕中点平行的复古背包图标 */
+#backpack-btn {
+  position: fixed;
+  top: 50%;
+  left: 16px;
+  transform: translateY(-50%);
+  width: 48px;
+  height: 48px;
+  background: rgba(18, 16, 10, 0.82);
+  border: 1.5px solid rgba(210, 190, 120, 0.5);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: #e6d887;
+  cursor: pointer;
+  z-index: 22;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.75);
+  transition: transform 0.1s, border-color 0.2s, background 0.2s;
+}
+#backpack-btn:hover, #backpack-btn:active {
+  border-color: #fff2cc;
+  background: rgba(45, 40, 22, 0.92);
+  transform: translateY(-50%) scale(1.05);
+}
+#backpack-btn span {
+  font-size: 10px;
+  letter-spacing: 1px;
+  opacity: 0.85;
+}
+
+/* 3. 体力条正下方的快捷栏 */
+#hotbar-wrap {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px !important;
+  align-items: flex-end !important;
+  z-index: 22;
+}
+.hotbar-slot {
+  position: relative;
+  width: 50px;
+  height: 50px;
+  background: rgba(18, 16, 10, 0.82);
+  border: 1.5px solid rgba(200, 190, 120, 0.45);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #f0e6c8;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.7);
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.hotbar-slot.active {
+  border-color: #ffe885;
+  background: rgba(55, 48, 24, 0.9);
+  box-shadow: 0 0 12px rgba(255, 232, 133, 0.45);
+}
+.hotbar-key {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  font-size: 10px;
+  color: rgba(230, 216, 135, 0.75);
+  font-weight: bold;
+}
+
+/* === 《暗区突围》风格战术背包面板 === */
+#inventory-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 8, 6, 0.10);
+  z-index: 60;
+  align-items: center;
+  justify-content: center;
+  font-family: "Courier New", Courier, monospace;
+  color: #e6dcc0;
+}
+.tactical-panel {
+  width: min(680px, 92vw);
+  max-height: 84vh;
+  background: rgba(16, 15, 11, 0.10);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+  border: 1.5px solid rgba(210, 190, 120, 0.45);
+  border-radius: 6px;
+  padding: 16px 20px;
+  display: flex;
+  gap: 18px;
+  box-shadow: 0 0 25px rgba(0, 0, 0, 0.45);
+}
+.inv-left-col {
+  width: 160px;
+  flex-shrink: 0;
+  border-right: 1px solid rgba(210, 190, 120, 0.28);
+  padding-right: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.equip-slot-box {
+  border: 1px dashed rgba(210, 190, 120, 0.4);
+  background: rgba(10, 10, 8, 0.18);
+  height: 82px;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: rgba(230, 220, 192, 0.7);
+  margin-top: 6px;
+}
+.inv-right-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+}
+.inv-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  color: #f2e5b8;
+  border-left: 3px solid #d4be6a;
+  padding-left: 8px;
+  margin-bottom: 8px;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+.pocket-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 54px);
+  gap: 6px;
+}
+.bag-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 54px);
+  gap: 6px;
+}
+.tactical-cell {
+  width: 54px;
+  height: 54px;
+  background: rgba(14, 14, 10, 0.22);
+  border: 1px solid rgba(205, 188, 125, 0.42);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.tactical-cell::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 1px solid rgba(205, 188, 125, 0.12);
+  pointer-events: none;
+}
+.tactical-cell:hover {
+  border-color: #fff2b2;
+  background: rgba(210, 190, 120, 0.16);
+}
+.no-bag-placeholder {
+  height: 140px;
+  border: 1px dashed rgba(205, 188, 125, 0.35);
+  background: rgba(12, 12, 9, 0.14);
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: rgba(235, 225, 195, 0.72);
+  font-size: 14px;
+  letter-spacing: 2px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+.inv-close-btn {
+  background: rgba(30, 27, 16, 0.55);
+  color: #f2e5b8;
+  border: 1px solid rgba(210, 190, 120, 0.55);
+  padding: 6px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+}
+.inv-close-btn:hover {
+  background: rgba(210, 190, 120, 0.35);
+}
+
+/* === 底部快捷栏扩展：右侧 4 个小口袋格 === */
+#mini-pockets-wrap {
+  display: flex;
+  gap: 5px;
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid rgba(210, 190, 120, 0.35);
+}
+.mini-pocket-slot {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  background: rgba(16, 15, 10, 0.78);
+  border: 1.5px solid rgba(200, 190, 120, 0.42);
+  border-radius: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #f0e6c8;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+  transition: border-color 0.15s, background 0.15s;
+}
+.mini-pocket-slot.active {
+  border-color: #ffe885;
+  background: rgba(55, 48, 24, 0.9);
+  box-shadow: 0 0 10px rgba(255, 232, 133, 0.45);
+}
+.mini-pocket-tag {
+  position: absolute;
+  top: 1px;
+  left: 3px;
+  font-size: 9px;
+  color: rgba(230, 216, 135, 0.65);
+}
+/* ================= 浓雾大厅与多存档列表样式 ================= */
+#start-screen {
+  background: radial-gradient(circle at 50% 45%, #2a271c 0%, #14130e 58%, #070705 100%) !important;
+  overflow: hidden;
+}
+
+.lobby-fog-layer {
+  position: absolute;
+  inset: -20%;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 25% 40%, rgba(215, 208, 180, 0.14) 0%, transparent 55%),
+    radial-gradient(ellipse at 75% 60%, rgba(195, 190, 165, 0.12) 0%, transparent 50%),
+    radial-gradient(ellipse at 50% 25%, rgba(230, 224, 198, 0.09) 0%, transparent 60%);
+  filter: blur(28px);
+  animation: fogDrift 18s ease-in-out infinite alternate;
+  z-index: 0;
+}
+.lobby-fog-layer.fog-2 {
+  opacity: 0.75;
+  animation-duration: 26s;
+  animation-direction: alternate-reverse;
+  transform: scale(1.25);
+}
+@keyframes fogDrift {
+  0%   { transform: translate(-4%, -2%) scale(1.05); }
+  50%  { transform: translate(3%, 2%) scale(1.12); }
+  100% { transform: translate(-2%, 4%) scale(1.08); }
+}
+
+.lobby-center-wrap {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 660px;
+  padding: 20px;
+}
+
+#lobby-saves-panel, #lobby-mode-panel {
+  display: none;
+  width: 100%;
+  background: rgba(14, 13, 9, 0.86);
+  border: 1.5px solid rgba(200, 190, 120, 0.55);
+  border-radius: 6px;
+  padding: 20px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.85);
+  backdrop-filter: blur(6px);
+}
+
+.saves-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid rgba(200, 190, 120, 0.25);
+}
+
+.room-join-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.room-join-box input {
+  width: 125px;
+  padding: 7px 10px;
+  background: rgba(8, 8, 6, 0.9);
+  border: 1px solid #c8be78;
+  color: #ffe885;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: bold;
+  text-align: center;
+  text-transform: uppercase;
+  border-radius: 4px;
+  outline: none;
+}
+
+.save-list-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-bottom: 14px;
+}
+
+.save-slot-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 14px;
+  background: rgba(28, 26, 18, 0.75);
+  border: 1px solid rgba(200, 190, 120, 0.3);
+  border-radius: 4px;
+  text-align: left;
+  transition: 0.15s;
+}
+.save-slot-card:hover {
+  border-color: #ffe885;
+  background: rgba(42, 39, 26, 0.9);
+}
+
+.mode-select-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 14px;
+}
+.mode-card {
+  padding: 18px 14px;
+  background: rgba(26, 24, 16, 0.85);
+  border: 1.5px solid rgba(200, 190, 120, 0.45);
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: center;
+  transition: 0.18s;
+}
+.mode-card:hover {
+  border-color: #ffe885;
+  transform: translateY(-2px);
+  background: rgba(44, 40, 26, 0.95);
+}

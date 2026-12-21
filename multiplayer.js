@@ -1,0 +1,1314 @@
+/* =====================================================================
+   【独立联机、账号系统与好友申请模块：multiplayer.js (无上限 Mesh 全互联版)】
+   功能：
+   1. 默认游客模式进入网页（不自动弹窗，自动分配随机游客名），点击左上角【登录账号】才弹出窗口，并带【取消】按钮
+   2. 账号注册/登录：输入玩家名称（ID）+ 密码，自动同步保存/加载该账号进度
+   3. 好友双向验证机制：搜索 ID 发送好友申请 -> 对方在好友面板中点击【同意】后，双方才正式成为好友
+   4. 开始界面下方独立放置【👥 好友】按钮，打开好友面板可处理申请、搜索ID与查看在线状态
+   5. 无人数上限 Mesh 全互联（6人连5条线，8人连7条线），无回档机制
+   ===================================================================== */
+(function () {
+  if (typeof window.Peer === 'undefined' && !document.getElementById('peerjs-cdn-loader')) {
+    const cdnUrls = [
+      'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js',
+      'https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js',
+      'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js'
+    ];
+    let idx = 0;
+    function tryLoadPeer() {
+      if (typeof window.Peer !== 'undefined' || idx >= cdnUrls.length) return;
+      const s = document.createElement('script');
+      s.id = 'peerjs-cdn-loader';
+      s.src = cdnUrls[idx++];
+      s.onerror = () => { s.remove(); tryLoadPeer(); };
+      document.head.appendChild(s);
+    }
+    tryLoadPeer();
+  }
+  if (window.__backroomsMultiplayerLoaded) return;
+  window.__backroomsMultiplayerLoaded = true;
+
+  const ACCOUNTS_DB_KEY   = 'br3d_accounts_db_v1';
+  const LAST_ACCOUNT_KEY  = 'br3d_last_logged_user_v1';
+  const GUEST_SAVE_KEY    = 'br3d_guest_save_v1';
+  const MAX_ROOM_PLAYERS  = Infinity;
+  const PEER_CONFIG = {
+    debug: 0,
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.miwifi.com:3478' },
+        { urls: 'stun:stun.qq.com:3478' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        { urls: 'stun:stun.l.google.com:19302' }
+      ]
+    }
+  };
+
+  const defaultGuestName = '游客_' + String(Math.floor(1000 + Math.random() * 9000));
+
+  // 1. 全局账号与联机核心状态（默认为游客模式）
+  window.mpState = {
+    mode: 'solo',            // 'solo' | 'mesh'
+    roomCode: '',
+    peer: null,
+    presencePeer: null,
+    connections: new Map(),  // peerId -> DataConnection
+    remotePlayers: new Map(),// peerId -> { mesh, spotLight, humanGroup, bacteriaGroup, nameSprite, state }
+    mazeSeed: Date.now() % 1000000,
+    isDowned: false,
+    downedTimer: 60.0,
+    isDeadSpectating: false,
+    wipeModalShown: false
+  };
+
+  window.accountState = {
+    loggedIn: false,
+    isGuest: true,
+    username: defaultGuestName,
+    friends: [],               // 已同意的正式好友 ID 列表
+    pendingRequests: [],       // 收到的待处理好友申请 ['申请人ID1', ...]
+    friendOnlineMap: new Map() // friendId -> { online: boolean, roomCode: string }
+  };
+
+  function sanitizeUserId(name) {
+    return String(name || '').trim().replace(/[^a-zA-Z0-9_\u4e00-\u9fa5-]/g, '').slice(0, 16);
+  }
+
+  function toPresencePeerId(username) {
+    const hex = Array.from(String(username || ''))
+      .map(ch => ch.codePointAt(0).toString(16))
+      .join('x');
+    return 'BR3DUSER' + (hex || '0');
+  }
+
+  function getAccountsDB() {
+    try {
+      return JSON.parse(localStorage.getItem(ACCOUNTS_DB_KEY) || '{}');
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveAccountsDB(db) {
+    try {
+      localStorage.setItem(ACCOUNTS_DB_KEY, JSON.stringify(db));
+    } catch (e) {}
+  }
+
+  // 2. 确定性伪随机数生成器
+  let _seededState = 123456;
+  window.setMazeSeed = function (seed) {
+    window.mpState.mazeSeed = Math.floor(Number(seed)) || 123456;
+    _seededState = window.mpState.mazeSeed;
+  };
+  window.seededRandom = function () {
+    _seededState = (_seededState * 1664525 + 1013904223) % 4294967296;
+    return _seededState / 4294967296;
+  };
+
+  // 3. 随身进度读写（区分游客本地进度与已登录账号进度）
+  function buildProgressSnapshot() {
+    if (typeof playerGear === 'undefined') return null;
+    return {
+      savedAt: Date.now(),
+      level: typeof currentLevel !== 'undefined' ? currentLevel : 0,
+      hands: playerGear.hands,
+      pockets: playerGear.pockets,
+      bag: playerGear.bag,
+      equippedBackpack: typeof equippedBackpack !== 'undefined' ? equippedBackpack : null,
+      sanity: typeof sanity !== 'undefined' ? sanity : 100,
+      thirst: typeof thirst !== 'undefined' ? thirst : 100,
+      hunger: typeof hunger !== 'undefined' ? hunger : 100,
+      stamina: typeof stamina !== 'undefined' ? stamina : 100,
+      assimilation: typeof window.entityAssimilation !== 'undefined' ? {
+        digestedEntities: window.entityAssimilation.digestedEntities,
+        activeSlotId: window.entityAssimilation.activeSlotId,
+        digestProgress: window.entityAssimilation.digestProgress,
+        isHalfEntity: window.entityAssimilation.isHalfEntity
+      } : null
+    };
+  }
+
+  function applyProgressSnapshot(data) {
+    if (!data) return false;
+    if (typeof playerGear !== 'undefined') {
+      if (Array.isArray(data.hands)) playerGear.hands = data.hands;
+      if (Array.isArray(data.pockets)) playerGear.pockets = data.pockets;
+      if (Array.isArray(data.bag)) playerGear.bag = data.bag;
+      if (data.equippedBackpack) equippedBackpack = data.equippedBackpack;
+    }
+    if (typeof sanity !== 'undefined' && data.sanity !== undefined) sanity = data.sanity;
+    if (typeof thirst !== 'undefined' && data.thirst !== undefined) thirst = data.thirst;
+    if (typeof hunger !== 'undefined' && data.hunger !== undefined) hunger = data.hunger;
+    if (typeof stamina !== 'undefined' && data.stamina !== undefined) stamina = data.stamina;
+
+    if (data.assimilation && typeof window.entityAssimilation !== 'undefined') {
+      Object.assign(window.entityAssimilation, data.assimilation);
+      window.entityAssimilation.isTransformed = false;
+    }
+    if (typeof syncAllGearUI === 'function') syncAllGearUI();
+    if (typeof updateSanityUI === 'function') updateSanityUI();
+    return true;
+  }
+
+  window.savePersonalData = function () {
+    const snap = buildProgressSnapshot();
+    if (!window.accountState.loggedIn) {
+      if (snap) {
+        try { localStorage.setItem(GUEST_SAVE_KEY, JSON.stringify(snap)); } catch (e) {}
+      }
+      return;
+    }
+    const db = getAccountsDB();
+    const u = window.accountState.username;
+    if (!db[u]) return;
+    db[u].friends = window.accountState.friends || [];
+    db[u].pendingRequests = window.accountState.pendingRequests || [];
+    if (snap) db[u].progress = snap;
+    saveAccountsDB(db);
+  };
+
+  window.loadPersonalData = function () {
+    if (!window.accountState.loggedIn) {
+      try {
+        const raw = localStorage.getItem(GUEST_SAVE_KEY);
+        return raw ? applyProgressSnapshot(JSON.parse(raw)) : false;
+      } catch (e) {
+        return false;
+      }
+    }
+    const db = getAccountsDB();
+    const record = db[window.accountState.username];
+    if (!record || !record.progress) return false;
+    return applyProgressSnapshot(record.progress);
+  };
+
+  // 4. 账号注册 / 登录 / 退出切回游客模式
+  window.loginOrRegisterAccount = function (rawUsername, rawPassword, isRegister = false) {
+    const username = sanitizeUserId(rawUsername);
+    const password = String(rawPassword || '').trim();
+    if (username.length < 2) {
+      return { ok: false, msg: '玩家名称（ID）至少需要 2 个字符！' };
+    }
+    if (password.length < 3) {
+      return { ok: false, msg: '密码至少需要 3 位字符！' };
+    }
+
+    const db = getAccountsDB();
+    if (isRegister) {
+      if (db[username]) {
+        return { ok: false, msg: '该玩家名称（ID）已被注册，请直接登录或更换名称！' };
+      }
+      db[username] = {
+        password,
+        createdAt: Date.now(),
+        friends: [],
+        pendingRequests: [],
+        progress: null
+      };
+      saveAccountsDB(db);
+    } else {
+      if (!db[username]) {
+        return { ok: false, msg: '未找到该账号，请先点击【注册新账号】！' };
+      }
+      if (db[username].password !== password) {
+        return { ok: false, msg: '密码错误，请重新输入！' };
+      }
+    }
+
+    window.accountState.loggedIn = true;
+    window.accountState.isGuest = false;
+    window.accountState.username = username;
+    window.accountState.friends = Array.isArray(db[username].friends) ? [...db[username].friends] : [];
+    window.accountState.pendingRequests = Array.isArray(db[username].pendingRequests) ? [...db[username].pendingRequests] : [];
+    localStorage.setItem(LAST_ACCOUNT_KEY, username);
+
+    window.loadPersonalData();
+    initPresenceBeacon();
+    updateAccountHudBadge();
+    updateStartMenuFriendBtn();
+    renderFriendListUI();
+
+    return { ok: true, msg: `欢迎，${username}！已登录并同步账号进度。` };
+  };
+
+  window.logoutAccount = function () {
+    window.savePersonalData();
+    if (window.mpState.presencePeer && !window.mpState.presencePeer.destroyed) {
+      window.mpState.presencePeer.destroy();
+    }
+    window.accountState.loggedIn = false;
+    window.accountState.isGuest = true;
+    window.accountState.username = '游客_' + String(Math.floor(1000 + Math.random() * 9000));
+    window.accountState.friends = [];
+    window.accountState.pendingRequests = [];
+    window.accountState.friendOnlineMap.clear();
+    localStorage.removeItem(LAST_ACCOUNT_KEY);
+
+    const drawer = document.getElementById('mp-friend-drawer');
+    if (drawer) drawer.style.display = 'none';
+    updateAccountHudBadge();
+    updateStartMenuFriendBtn();
+    if (typeof showToast === 'function') showToast('已退出登录，当前为游客模式');
+  };
+
+  // 启动当前账号的在线状态与双向好友验证信标
+  function initPresenceBeacon() {
+    if (typeof Peer === 'undefined' || !window.accountState.loggedIn) return;
+    if (window.mpState.presencePeer && !window.mpState.presencePeer.destroyed) {
+      window.mpState.presencePeer.destroy();
+    }
+
+    const myPresenceId = toPresencePeerId(window.accountState.username);
+    const pPeer = new Peer(myPresenceId, PEER_CONFIG);
+    window.mpState.presencePeer = pPeer;
+
+    pPeer.on('connection', conn => {
+      conn.on('open', () => {
+        conn.send({
+          type: 'PRESENCE_PONG',
+          username: window.accountState.username,
+          online: true,
+          roomCode: window.mpState.roomCode || ''
+        });
+      });
+
+      conn.on('data', msg => {
+        if (!msg || !msg.type) return;
+
+        // 1. 收到别人发来的好友申请 -> 放入待处理列表，必须本人同意后才成为好友
+        if (msg.type === 'FRIEND_REQUEST' && msg.fromUser) {
+          const fromId = sanitizeUserId(msg.fromUser);
+          if (!fromId || fromId === window.accountState.username) return;
+          if (window.accountState.friends.includes(fromId)) return;
+
+          if (!window.accountState.pendingRequests.includes(fromId)) {
+            window.accountState.pendingRequests.push(fromId);
+            window.savePersonalData();
+            updateStartMenuFriendBtn();
+            renderFriendListUI();
+            if (typeof showToast === 'function') {
+              showToast(`📩 收到来自 [${fromId}] 的好友申请，请在好友列表中查看！`);
+            }
+          }
+        }
+
+        // 2. 对方同意了我的好友申请 -> 正式将对方写入好友列表
+        if (msg.type === 'FRIEND_ACCEPT' && msg.fromUser) {
+          const acceptorId = sanitizeUserId(msg.fromUser);
+          if (acceptorId && !window.accountState.friends.includes(acceptorId)) {
+            window.accountState.friends.push(acceptorId);
+            window.accountState.friendOnlineMap.set(acceptorId, { online: true, roomCode: msg.roomCode || '' });
+            window.savePersonalData();
+            updateStartMenuFriendBtn();
+            renderFriendListUI();
+            if (typeof showToast === 'function') {
+              showToast(`🤝 [${acceptorId}] 已同意你的好友申请，你们现在是好友了！`);
+            }
+          }
+        }
+      });
+    });
+
+    pPeer.on('disconnected', () => {
+      if (!pPeer.destroyed) {
+        setTimeout(() => { if (!pPeer.destroyed) pPeer.reconnect(); }, 2000);
+      }
+    });
+        pPeer.on('error', err => {
+      if (err.type === 'unavailable-id') {
+        // 刚刷新网页旧信标尚未超时释放时，等待 3.5 秒后自动重新抢注在线状态
+        try { pPeer.destroy(); } catch (e) {}
+        setTimeout(() => {
+          if (window.accountState.loggedIn && window.accountState.username) {
+            initPresenceBeacon();
+          }
+        }, 3500);
+      }
+    });
+  }
+
+  // 5. 好友系统：发送好友申请 & 同意/拒绝申请 & 实时查询好友在线状态
+  window.sendFriendRequestById = function (targetRawId, callback) {
+    if (!window.accountState.loggedIn) {
+      if (callback) callback(false, '游客模式无法添加好友，请先登录账号！');
+      return;
+    }
+    const targetId = sanitizeUserId(targetRawId);
+    if (!targetId) {
+      if (callback) callback(false, '请输入有效的玩家名称（ID）！');
+      return;
+    }
+    if (targetId === window.accountState.username) {
+      if (callback) callback(false, '不能给自己发送好友申请！');
+      return;
+    }
+    if (window.accountState.friends.includes(targetId)) {
+      if (callback) callback(false, `[${targetId}] 已经是你的好友了！`);
+      return;
+    }
+
+    const pPeer = window.mpState.presencePeer;
+       if (!pPeer || pPeer.destroyed || pPeer.disconnected) {
+      if (callback) callback(false, '信令服务器重连中，请稍等2秒再试！');
+      return;
+    }
+
+    let settled = false;
+    const conn = pPeer.connect(toPresencePeerId(targetId), { reliable: true });
+    if (!conn) {
+      if (callback) callback(false, '信令通道暂未就绪，请稍后再试！');
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { conn.close(); } catch (e) {}
+        if (callback) callback(false, `⚠️ 未能联系到 [${targetId}]（对方可能不在线或 ID 不存在）`);
+      }
+    }, 3000);
+
+    conn.on('open', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      conn.send({ type: 'FRIEND_REQUEST', fromUser: window.accountState.username });
+      setTimeout(() => { try { conn.close(); } catch (e) {} }, 500);
+      if (callback) callback(true, `📤 已向 [${targetId}] 发送好友申请，等待对方同意！`);
+    });
+
+    conn.on('error', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        if (callback) callback(false, `⚠️ 发送失败：未找到在线玩家 [${targetId}]`);
+      }
+    });
+  };
+
+  window.acceptFriendRequest = function (fromId) {
+    window.accountState.pendingRequests = window.accountState.pendingRequests.filter(id => id !== fromId);
+    if (!window.accountState.friends.includes(fromId)) {
+      window.accountState.friends.push(fromId);
+    }
+    window.accountState.friendOnlineMap.set(fromId, { online: true, roomCode: '' });
+    window.savePersonalData();
+    updateStartMenuFriendBtn();
+    renderFriendListUI();
+
+    // 通知申请人：我已同意你的好友申请
+    const pPeer = window.mpState.presencePeer;
+    if (pPeer && !pPeer.destroyed) {
+      const conn = pPeer.connect(toPresencePeerId(fromId), { reliable: true });
+      conn.on('open', () => {
+        conn.send({
+          type: 'FRIEND_ACCEPT',
+          fromUser: window.accountState.username,
+          roomCode: window.mpState.roomCode || ''
+        });
+        setTimeout(() => { try { conn.close(); } catch (e) {} }, 500);
+      });
+    }
+    window.refreshAllFriendsStatus();
+    if (typeof showToast === 'function') showToast(`✅ 已同意 [${fromId}] 的好友申请！`);
+  };
+
+  window.rejectFriendRequest = function (fromId) {
+    window.accountState.pendingRequests = window.accountState.pendingRequests.filter(id => id !== fromId);
+    window.savePersonalData();
+    updateStartMenuFriendBtn();
+    renderFriendListUI();
+  };
+
+  window.removeFriendById = function (targetId) {
+    window.accountState.friends = window.accountState.friends.filter(id => id !== targetId);
+    window.accountState.friendOnlineMap.delete(targetId);
+    window.savePersonalData();
+    updateStartMenuFriendBtn();
+    renderFriendListUI();
+  };
+
+  function probeUserPresence(targetUsername, done) {
+    const pPeer = window.mpState.presencePeer;
+      if (!pPeer || pPeer.destroyed || pPeer.disconnected) {
+      done(false, '');
+      return;
+    }
+    let settled = false;
+    const conn = pPeer.connect(toPresencePeerId(targetUsername), { reliable: true });
+    if (!conn) {
+      done(false, '');
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { conn.close(); } catch (e) {}
+        done(false, '');
+      }
+    }, 2500);
+
+    conn.on('data', msg => {
+      if (!settled && msg && msg.type === 'PRESENCE_PONG') {
+        settled = true;
+        clearTimeout(timer);
+        try { conn.close(); } catch (e) {}
+        done(true, msg.roomCode || '');
+      }
+    });
+
+    conn.on('error', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        done(false, '');
+      }
+    });
+  }
+
+  window.refreshAllFriendsStatus = function () {
+    if (!window.accountState.loggedIn || window.accountState.friends.length === 0) {
+      renderFriendListUI();
+      return;
+    }
+    window.accountState.friends.forEach(fid => {
+      let inCurrentRoom = false;
+      for (const rec of window.mpState.remotePlayers.values()) {
+        if (rec.state && rec.state.username === fid) {
+          inCurrentRoom = true;
+          break;
+        }
+      }
+      if (inCurrentRoom) {
+        window.accountState.friendOnlineMap.set(fid, { online: true, roomCode: window.mpState.roomCode });
+        renderFriendListUI();
+        return;
+      }
+
+      probeUserPresence(fid, (online, roomCode) => {
+        window.accountState.friendOnlineMap.set(fid, { online, roomCode });
+        renderFriendListUI();
+      });
+    });
+  };
+
+  setInterval(() => {
+    if (window.accountState.loggedIn) window.refreshAllFriendsStatus();
+  }, 15000);
+
+  // 6. 构建远程队友的 3D 模型（含玩家名称头顶悬浮铭牌）
+  function createNameTagSprite(displayName) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = 'rgba(12, 14, 10, 0.72)';
+    ctx.fillRect(16, 12, 224, 40);
+    ctx.strokeStyle = '#d4be6a';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(16, 12, 224, 40);
+
+    ctx.font = 'bold 24px "Courier New", monospace';
+    ctx.fillStyle = '#ffe885';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(displayName || '游客', 128, 33);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(1.4, 0.35, 1);
+    sprite.position.set(0, 2.15, 0);
+    return sprite;
+  }
+
+  function createRemotePlayerAvatar(peerId, initialName = '游客') {
+    if (window.mpState.remotePlayers.has(peerId)) {
+      return window.mpState.remotePlayers.get(peerId);
+    }
+    const root = new THREE.Group();
+
+    const humanGroup = new THREE.Group();
+    const suitMat = new THREE.MeshLambertMaterial({ color: 0xc2b265 });
+    const visorMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const limbMat = new THREE.MeshLambertMaterial({ color: 0x3b382e });
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.72, 0.26), suitMat);
+    torso.position.y = 1.12;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.32), suitMat);
+    head.position.y = 1.66;
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.10, 0.04), visorMat);
+    visor.position.set(0, 1.68, -0.15);
+
+    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.74, 0.18), limbMat);
+    legL.position.set(-0.13, 0.37, 0);
+    const legR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.74, 0.18), limbMat);
+    legR.position.set(0.13, 0.37, 0);
+
+    humanGroup.add(torso, head, visor, legL, legR);
+
+    const bacteriaGroup = new THREE.Group();
+    const bMat = new THREE.MeshBasicMaterial({ color: 0x050505 });
+    const bSpine = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 1.8, 6), bMat);
+    bSpine.position.y = 1.25;
+    const bHead = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), bMat);
+    bHead.position.set(0, 2.25, -0.15);
+    const bArmL = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.015, 1.4, 5), bMat);
+    bArmL.position.set(-0.26, 1.2, -0.1);
+    const bArmR = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.015, 1.4, 5), bMat);
+    bArmR.position.set(0.26, 1.2, -0.1);
+    bacteriaGroup.add(bSpine, bHead, bArmL, bArmR);
+    bacteriaGroup.visible = false;
+
+    const spotLight = new THREE.SpotLight(0xfff5d6, 0, 28, Math.PI / 5, 0.55, 0.8);
+    spotLight.position.set(0.2, 1.35, -0.15);
+    spotLight.target.position.set(0.2, 1.2, -6);
+
+    const nameSprite = createNameTagSprite(initialName);
+
+    root.add(humanGroup, bacteriaGroup, spotLight, spotLight.target, nameSprite);
+    scene.add(root);
+
+    const record = {
+      peerId,
+      mesh: root,
+      humanGroup,
+      bacteriaGroup,
+      spotLight,
+      nameSprite,
+      renderedName: initialName,
+      state: {
+        username: initialName,
+        x: 0, z: 0, yaw: 0,
+        flashlightOn: false,
+        isTransformed: false,
+        isDowned: false,
+        downedTimer: 60
+      }
+    };
+    window.mpState.remotePlayers.set(peerId, record);
+    return record;
+  }
+
+  function removeRemotePlayerAvatar(peerId) {
+    const rec = window.mpState.remotePlayers.get(peerId);
+    if (rec) {
+      scene.remove(rec.mesh);
+      window.mpState.remotePlayers.delete(peerId);
+    }
+    updateRoomHudBadge();
+  }
+
+  // 7. 濒死倒地、消耗【杏仁水 + 绷带】双物资救援与全灭结算
+  window.enterDownedState = function () {
+    if (window.mpState.mode === 'solo') {
+      window.mpState.isDowned = true;
+      window.mpState.downedTimer = 0;
+      showWipeOverlay(true);
+      return;
+    }
+    if (window.mpState.isDowned || window.mpState.isDeadSpectating) return;
+
+    window.mpState.isDowned = true;
+    window.mpState.downedTimer = 60.0;
+    if (window.entityAssimilation) window.entityAssimilation.isTransformed = false;
+    if (typeof playBeep === 'function') playBeep(110, 0.5, 0.25);
+    if (typeof showToast === 'function') {
+      showToast('🩸 你已重伤濒死！等待队友携带【杏仁水 + 绷带】救援（60秒）');
+    }
+    checkAllTeamWiped();
+  };
+
+  function findMedicItemsInGear() {
+    if (typeof playerGear === 'undefined') return null;
+    let waterLoc = null;
+    let bandageLoc = null;
+
+    const scanZone = (zoneName) => {
+      const arr = playerGear[zoneName];
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        const it = arr[i];
+        if (!it) continue;
+        if (it.id === 'almond_water' && !waterLoc) waterLoc = { zone: zoneName, index: i };
+        if (it.id === 'bandage' && !bandageLoc) bandageLoc = { zone: zoneName, index: i };
+      }
+    };
+
+    scanZone('hands');
+    scanZone('pockets');
+    scanZone('bag');
+    return (waterLoc && bandageLoc) ? { waterLoc, bandageLoc } : null;
+  }
+
+  window.tryReviveTargetTeammate = function () {
+    if (!window.hoveredDownedTeammate) return false;
+    const targetPeerId = window.hoveredDownedTeammate.peerId;
+    const targetName = window.hoveredDownedTeammate.state?.username || '队友';
+    const supplies = findMedicItemsInGear();
+
+    if (!supplies) {
+      if (typeof playBeep === 'function') playBeep(130, 0.2, 0.18);
+      if (typeof showToast === 'function') showToast('⚠️ 救援需要同时消耗【1瓶杏仁水 + 1卷绷带】！');
+      return true;
+    }
+
+    playerGear[supplies.waterLoc.zone][supplies.waterLoc.index] = null;
+    playerGear[supplies.bandageLoc.zone][supplies.bandageLoc.index] = null;
+    if (typeof syncAllGearUI === 'function') syncAllGearUI();
+    window.savePersonalData();
+
+    broadcastToClients({ type: 'REVIVE_PLAYER', targetPeerId, byUser: window.accountState.username });
+    const rec = window.mpState.remotePlayers.get(targetPeerId);
+    if (rec) rec.state.isDowned = false;
+
+    if (typeof playBeep === 'function') playBeep(640, 0.25, 0.18);
+    if (typeof showToast === 'function') showToast(`💉 救援成功！已消耗杏仁水与绷带拉起 [${targetName}]`);
+    return true;
+  };
+
+  function checkAllTeamWiped() {
+    if (window.mpState.mode === 'solo') return;
+    const selfOut = window.mpState.isDowned || window.mpState.isDeadSpectating;
+    if (!selfOut) return;
+
+    for (const rec of window.mpState.remotePlayers.values()) {
+      if (!rec.state.isDowned) return;
+    }
+    showWipeOverlay(false);
+  }
+
+  // 8. PeerJS 无上限 Mesh 全互联建房与自动两两互连引擎（支持游客与正式账号）
+  function generateRoomCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    return code;
+  }
+
+  function broadcastToClients(data, excludePeerId = null) {
+    for (const [pid, conn] of window.mpState.connections.entries()) {
+      if (pid !== excludePeerId && conn && conn.open) {
+        conn.send(data);
+      }
+    }
+  }
+
+  function setupMeshConnection(conn, isEntryHost = false) {
+    const remoteId = conn.peer;
+    if (!remoteId || remoteId === window.mpState.peer?.id || window.mpState.connections.has(remoteId)) return;
+
+    conn.on('open', () => {
+      window.mpState.connections.set(remoteId, conn);
+      createRemotePlayerAvatar(remoteId, '探索者');
+      updateRoomHudBadge();
+
+      conn.send({
+        type: 'PEER_LIST',
+        peers: Array.from(window.mpState.connections.keys())
+      });
+
+      if (isEntryHost) {
+        conn.send({
+          type: 'WORLD_INIT',
+          level: typeof currentLevel !== 'undefined' ? currentLevel : 0,
+          mazeSeed: window.mpState.mazeSeed,
+          hostPos: { x: camera.position.x, z: camera.position.z },
+          doorsOpen: typeof manilaDoors !== 'undefined' ? manilaDoors.map(d => d.open) : [],
+          pickedIndices: typeof worldPickups !== 'undefined' ? worldPickups.map(p => !!p.picked) : []
+        });
+      }
+    });
+
+    conn.on('data', msg => handleNetworkMessage(remoteId, msg));
+
+    conn.on('close', () => {
+      window.mpState.connections.delete(remoteId);
+      removeRemotePlayerAvatar(remoteId);
+      checkAllTeamWiped();
+    });
+
+    conn.on('error', () => {
+      window.mpState.connections.delete(remoteId);
+      removeRemotePlayerAvatar(remoteId);
+    });
+  }
+
+window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
+  peerObj.on('connection', conn => setupMeshConnection(conn, isHost));
+  if (entryHostId) {
+    const entryConn = peerObj.connect(entryHostId, { reliable: true });
+    setupMeshConnection(entryConn, false);
+  }
+};
+
+
+  window.hostMultiplayerRoom = function () {
+    if (typeof Peer === 'undefined') {
+      alert('PeerJS 联机库尚未加载完成，请检查网络连接！');
+      return;
+    }
+    if (window.mpState.mode !== 'solo') return;
+
+    const code = generateRoomCode();
+    const peerId = 'BR3D_' + code;
+    const peer = new Peer(peerId, PEER_CONFIG);
+
+    peer.on('open', () => {
+      window.mpState.mode = 'mesh';
+      window.mpState.roomCode = code;
+      window.mpState.peer = peer;
+      updateRoomHudBadge();
+      if (typeof showToast === 'function') {
+        showToast(`全互联房间已开启！房间码：${code}（无人数上限）`);
+      }
+    });
+
+    peer.on('connection', conn => setupMeshConnection(conn, true));
+
+    peer.on('disconnected', () => {
+      if (window.mpState.mode !== 'solo' && !peer.destroyed) {
+        updateRoomHudBadge(`🔄 房间 [${code}] 信号重连中...`);
+        setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1200);
+      }
+    });
+
+    peer.on('error', err => {
+      if (err.type === 'disconnected' || err.type === 'network' || err.type === 'server-error') {
+        if (!peer.destroyed) setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1500);
+        return;
+      }
+      window.mpState.mode = 'solo';
+      window.mpState.roomCode = '';
+      updateRoomHudBadge();
+      alert('联机异常（' + err.type + '），请重试！');
+    });
+  };
+
+  window.joinMultiplayerRoom = function (inputCode) {
+    if (typeof Peer === 'undefined') {
+      alert('PeerJS 联机库尚未加载完成，请检查网络连接！');
+      return;
+    }
+    const cleanCode = String(inputCode || '').trim().toUpperCase();
+    if (cleanCode.length < 4) {
+      alert('请输入正确的 6 位房间码！');
+      return;
+    }
+
+    const peer = new Peer(PEER_CONFIG);
+    peer.on('open', () => {
+      window.mpState.mode = 'mesh';
+      window.mpState.roomCode = cleanCode;
+      window.mpState.peer = peer;
+
+      peer.on('connection', conn => setupMeshConnection(conn, false));
+
+      const entryConn = peer.connect('BR3D_' + cleanCode, { reliable: true });
+      setupMeshConnection(entryConn, false);
+    });
+
+    peer.on('disconnected', () => {
+      if (window.mpState.mode !== 'solo' && !peer.destroyed) {
+        setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1200);
+      }
+    });
+
+    peer.on('error', err => {
+      if (err.type === 'peer-unavailable') {
+        window.mpState.mode = 'solo';
+        window.mpState.roomCode = '';
+        updateRoomHudBadge();
+        alert('未找到该房间码，请确认房间已开启！');
+      }
+    });
+  };
+
+    window.broadcastToMesh = broadcastToClients;
+
+  function handleNetworkMessage(senderId, msg) {
+    if (!msg || !msg.type) return;
+
+    if (msg.type === 'CHAT_MSG' && typeof window.onReceiveChatMessage === 'function') {
+      window.onReceiveChatMessage(senderId, msg);
+      return;
+    }
+
+    if (msg.type === 'PEER_LIST' && Array.isArray(msg.peers)) {
+
+      msg.peers.forEach(pid => {
+        if (pid && pid !== window.mpState.peer?.id && !window.mpState.connections.has(pid)) {
+          const newConn = window.mpState.peer.connect(pid, { reliable: true });
+          setupMeshConnection(newConn, false);
+        }
+      });
+      return;
+    }
+
+    if (msg.type === 'WORLD_INIT') {
+      window.setMazeSeed(msg.mazeSeed);
+      if (typeof startGame === 'function') startGame(msg.level, false);
+      window.loadPersonalData();
+      if (msg.hostPos) {
+        camera.position.set(msg.hostPos.x, 1.65, msg.hostPos.z);
+      }
+      if (Array.isArray(msg.doorsOpen) && typeof manilaDoors !== 'undefined') {
+        msg.doorsOpen.forEach((o, i) => { if (manilaDoors[i]) manilaDoors[i].open = o; });
+      }
+      if (Array.isArray(msg.pickedIndices) && typeof worldPickups !== 'undefined') {
+        msg.pickedIndices.forEach((p, i) => {
+          if (p && worldPickups[i]) {
+            worldPickups[i].picked = true;
+            scene.remove(worldPickups[i].mesh);
+          }
+        });
+      }
+      updateRoomHudBadge();
+      if (typeof showToast === 'function') showToast(`已接入全互联房间 [${window.mpState.roomCode}]！`);
+      return;
+    }
+
+    if (msg.type === 'PLAYER_SYNC') {
+      let rec = window.mpState.remotePlayers.get(senderId);
+      if (!rec) rec = createRemotePlayerAvatar(senderId, msg.state?.username || '探索者');
+      Object.assign(rec.state, msg.state);
+
+      if (msg.state?.username && rec.renderedName !== msg.state.username) {
+        rec.renderedName = msg.state.username;
+        rec.mesh.remove(rec.nameSprite);
+        rec.nameSprite = createNameTagSprite(msg.state.username);
+        rec.mesh.add(rec.nameSprite);
+      }
+      checkAllTeamWiped();
+      return;
+    }
+
+    if (msg.type === 'ENTITY_SYNC') {
+      if (typeof entityGroup !== 'undefined' && msg.pos) {
+        entityGroup.visible = msg.visible;
+        entityGroup.position.set(msg.pos.x, 0, msg.pos.z);
+        entityGroup.rotation.y = msg.rotY || 0;
+      }
+      return;
+    }
+
+    if (msg.type === 'WORLD_EVENT') {
+      if (msg.event === 'TOGGLE_DOOR' && typeof manilaDoors !== 'undefined' && manilaDoors[msg.doorIdx]) {
+        manilaDoors[msg.doorIdx].open = msg.open;
+      } else if (msg.event === 'PICKUP_ITEM' && typeof worldPickups !== 'undefined' && worldPickups[msg.pickupIdx]) {
+        const p = worldPickups[msg.pickupIdx];
+        if (!p.picked) {
+          p.picked = true;
+          scene.remove(p.mesh);
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'REVIVE_PLAYER') {
+      if (msg.targetPeerId === window.mpState.peer?.id) {
+        window.mpState.isDowned = false;
+        window.mpState.isDeadSpectating = false;
+        window.mpState.downedTimer = 60.0;
+        camera.position.y = 1.65;
+        camera.rotation.z = 0;
+        const dangerEl = document.getElementById('danger-vignette');
+        if (dangerEl) dangerEl.style.boxShadow = 'inset 0 0 95px rgba(220, 0, 0, 0)';
+        if (typeof sanity !== 'undefined') sanity = Math.min(100, sanity + 35);
+        if (typeof updateSanityUI === 'function') updateSanityUI();
+        if (typeof playBeep === 'function') playBeep(660, 0.3, 0.2);
+        if (typeof showToast === 'function') showToast(`队友 [${msg.byUser || '探索者'}] 用杏仁水和绷带救起了你！`);
+      } else {
+        const rec = window.mpState.remotePlayers.get(msg.targetPeerId);
+        if (rec) rec.state.isDowned = false;
+      }
+    }
+  }
+
+  window.broadcastWorldEvent = function (event, payload) {
+    if (window.mpState.mode === 'solo') return;
+    broadcastToClients({ type: 'WORLD_EVENT', event, ...payload });
+  };
+
+  // 9. 每帧同步更新
+  let syncAccum = 0;
+  let autoSaveAccum = 0;
+
+  window.updateMultiplayerTick = function (dt) {
+    autoSaveAccum += dt;
+    if (autoSaveAccum >= 5.0) {
+      autoSaveAccum = 0;
+      window.savePersonalData();
+    }
+
+    if (window.mpState.isDowned && !window.mpState.isDeadSpectating) {
+      camera.position.y = 0.45;
+      camera.rotation.z = 0.28;
+      const dangerEl = document.getElementById('danger-vignette');
+      if (dangerEl) {
+        const pulse = 0.55 + Math.sin(performance.now() * 0.008) * 0.35;
+        dangerEl.style.boxShadow = `inset 0 0 110px rgba(220, 0, 0, ${pulse})`;
+      }
+
+      if (window.mpState.mode !== 'solo') {
+        window.mpState.downedTimer = Math.max(0, window.mpState.downedTimer - dt);
+        if (window.mpState.downedTimer <= 0) {
+          window.mpState.isDeadSpectating = true;
+          if (typeof showToast === 'function') {
+            showToast('救援超时，你已进入灵魂观战状态（等待队友存活或结算）');
+          }
+          checkAllTeamWiped();
+        }
+      }
+    }
+
+    if (window.mpState.mode === 'solo') return;
+
+    syncAccum += dt;
+    if (syncAccum >= 0.05) {
+      syncAccum = 0;
+      const myState = {
+        username: window.accountState.username || defaultGuestName,
+        x: camera.position.x,
+        z: camera.position.z,
+        yaw: typeof yaw !== 'undefined' ? yaw : 0,
+        flashlightOn: typeof flashlightOn !== 'undefined' ? flashlightOn : false,
+        isTransformed: typeof window.entityAssimilation !== 'undefined' ? window.entityAssimilation.isTransformed : false,
+        isDowned: window.mpState.isDowned,
+        downedTimer: window.mpState.downedTimer
+      };
+
+      broadcastToClients({ type: 'PLAYER_SYNC', state: myState });
+
+      const myId = window.mpState.peer?.id || '';
+      const allIds = [myId, ...Array.from(window.mpState.connections.keys())].sort();
+      if (allIds[0] === myId && typeof entityGroup !== 'undefined') {
+        broadcastToClients({
+          type: 'ENTITY_SYNC',
+          visible: entityGroup.visible,
+          pos: { x: entityGroup.position.x, z: entityGroup.position.z },
+          rotY: entityGroup.rotation.y
+        });
+      }
+    }
+
+    window.hoveredDownedTeammate = null;
+    for (const rec of window.mpState.remotePlayers.values()) {
+      const s = rec.state;
+      rec.mesh.position.x += (s.x - rec.mesh.position.x) * 0.35;
+      rec.mesh.position.z += (s.z - rec.mesh.position.z) * 0.35;
+      rec.mesh.rotation.y = s.yaw;
+
+      rec.humanGroup.visible = !s.isTransformed;
+      rec.bacteriaGroup.visible = !!s.isTransformed;
+      rec.spotLight.intensity = s.flashlightOn ? 4.2 : 0;
+
+      if (s.isDowned) {
+        rec.mesh.position.y = 0.25;
+        rec.mesh.rotation.z = Math.PI / 2;
+        const dist = Math.hypot(camera.position.x - rec.mesh.position.x, camera.position.z - rec.mesh.position.z);
+        if (!window.mpState.isDowned && dist < 2.6) {
+          window.hoveredDownedTeammate = rec;
+        }
+      } else {
+        rec.mesh.position.y = 0;
+        rec.mesh.rotation.z = 0;
+      }
+    }
+  };
+
+  function isInStartLobby() {
+    const startScreen = document.getElementById('start-screen');
+    const isStartOpen = startScreen && window.getComputedStyle(startScreen).display !== 'none';
+    const playing = typeof isPlaying !== 'undefined' ? !!isPlaying : false;
+    return isStartOpen && !playing;
+  }
+
+     function updateRoomHudBadge() {
+    const oldBadge = document.getElementById('mp-room-badge');
+    if (oldBadge) oldBadge.style.display = 'none';
+
+    const pauseBox = document.getElementById('pause-room-code-box');
+    const pauseText = document.getElementById('pause-room-code-text');
+    if (!pauseBox || !pauseText) return;
+
+    if (window.activeSaveSlotId === 'PUBLIC_WORLD_01' || window.mpState.mode === 'solo' || !window.mpState.roomCode) {
+      pauseBox.style.display = 'none';
+    } else {
+      const count = window.mpState.remotePlayers.size + 1;
+      pauseBox.style.display = 'block';
+      pauseText.innerText = `${window.mpState.roomCode} (${count}人)`;
+      pauseBox.onclick = () => {
+        if (window.mpState.roomCode && navigator.clipboard) {
+          navigator.clipboard.writeText(window.mpState.roomCode);
+          if (typeof showToast === 'function') showToast(`已复制房间码：${window.mpState.roomCode}`);
+        }
+      };
+    }
+  }
+
+  function updateAccountHudBadge() {
+    let bar = document.getElementById('mp-account-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'mp-account-bar';
+      bar.style.cssText = 'position:fixed; top:14px; left:14px; display:flex; align-items:center; gap:8px; background:rgba(18,16,10,0.9); border:1.5px solid #8ca868; color:#e8f5d8; padding:6px 12px; border-radius:4px; font-size:12px; font-weight:bold; z-index:90;';
+      document.body.appendChild(bar);
+    }
+    if (!window.accountState.loggedIn) {
+      bar.innerHTML = `
+        <span style="color:#b8c2a8;">👤 ${window.accountState.username}</span>
+        <button id="btn-open-auth" style="background:#3d522d; color:#fff; border:1px solid #8ca868; padding:3px 9px; border-radius:3px; cursor:pointer;">登录账号</button>
+      `;
+      bar.querySelector('#btn-open-auth').onclick = showAuthModal;
+    } else {
+      bar.innerHTML = `
+        <span style="color:#ffd954;">🆔 ${window.accountState.username}</span>
+        <button id="btn-account-logout" style="background:#4a2323; color:#ffcccc; border:1px solid #a84242; padding:3px 9px; border-radius:3px; cursor:pointer;">退出登录</button>
+      `;
+      bar.querySelector('#btn-account-logout').onclick = window.logoutAccount;
+    }
+  }
+
+    function findStartGameButton() {
+    const candidates = Array.from(document.querySelectorAll('button'));
+    return candidates.find(b =>
+      b.id !== 'mp-lobby-friend-btn' &&
+      /开始游戏|单人探索|Start Game|Play/i.test((b.innerText || '').trim())
+    ) || null;
+  }
+
+  function ensureStartMenuFriendButton() {
+    let btn = document.getElementById('mp-lobby-friend-btn');
+    const startBtn = findStartGameButton();
+
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'mp-lobby-friend-btn';
+      btn.onclick = () => {
+        if (!window.accountState.loggedIn) {
+          if (typeof showToast === 'function') showToast('请先登录账号后再使用好友功能！');
+          showAuthModal();
+          return;
+        }
+        toggleFriendDrawer();
+      };
+
+      if (startBtn && startBtn.parentElement) {
+        btn.className = startBtn.className;
+        const cs = window.getComputedStyle(startBtn);
+        btn.style.width = cs.width !== '0px' ? cs.width : '100%';
+        btn.style.minHeight = cs.height !== '0px' ? cs.height : '';
+        btn.style.marginTop = cs.marginTop && cs.marginTop !== '0px' ? cs.marginTop : '10px';
+        btn.style.boxSizing = 'border-box';
+        startBtn.insertAdjacentElement('afterend', btn);
+      } else {
+        btn.style.cssText = 'display:block; width:220px; margin:10px auto 0; background:#1f241b; color:#f0edd8; border:2px solid #5c7349; padding:12px 20px; font-family:inherit; font-size:16px; font-weight:bold; border-radius:4px; cursor:pointer;';
+        document.body.appendChild(btn);
+      }
+    }
+    updateStartMenuFriendBtn();
+  }
+
+  function updateStartMenuFriendBtn() {
+    const btn = document.getElementById('mp-lobby-friend-btn');
+    if (!btn) return;
+    const reqCount = window.accountState.pendingRequests.length;
+    const onlineCount = Array.from(window.accountState.friendOnlineMap.values()).filter(v => v.online).length;
+    const badgeTxt = reqCount > 0 ? ` [📩${reqCount}新申请]` : (window.accountState.loggedIn ? ` (${onlineCount}/${window.accountState.friends.length})` : '');
+    btn.innerText = `👥 好友${badgeTxt}`;
+  }
+
+  window.showAuthModal = function () {
+    if (document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) {} }
+    let modal = document.getElementById('mp-auth-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mp-auth-modal';
+      modal.style.cssText = 'position:fixed; inset:0; background:rgba(8,10,8,0.88); z-index:9998; display:flex; align-items:center; justify-content:center; padding:20px;';
+      modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
+      document.body.appendChild(modal);
+    }
+
+    const lastUser = localStorage.getItem(LAST_ACCOUNT_KEY) || '';
+    modal.innerHTML = `
+      <div style="background:#1c1f18; border:2px solid #d4be6a; border-radius:6px; padding:24px; width:100%; max-width:360px; color:#f0e6c8; box-shadow:0 10px 30px rgba(0,0,0,0.85);">
+        <h3 style="margin:0 0 8px 0; color:#ffd954; text-align:center; letter-spacing:2px;">🪪 探索者账号登录</h3>
+        <p style="margin:0 0 14px 0; font-size:12px; color:#b8b094; text-align:center;">输入名称（作为游戏内显示 ID）与密码登录或注册</p>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <input id="mp-auth-user" type="text" maxlength="16" placeholder="玩家名称 / 游戏 ID" value="${lastUser}"
+            style="background:#11140f; color:#ffd954; border:1.5px solid #5c7349; padding:9px 10px; border-radius:4px; font-family:inherit; font-size:14px;">
+          <input id="mp-auth-pass" type="password" maxlength="24" placeholder="账号密码"
+            style="background:#11140f; color:#fff; border:1.5px solid #5c7349; padding:9px 10px; border-radius:4px; font-family:inherit; font-size:14px;">
+          <div id="mp-auth-msg" style="font-size:12px; color:#ff7777; min-height:18px; text-align:center;"></div>
+          <div style="display:flex; gap:8px;">
+            <button id="mp-btn-login" style="flex:1; background:#3d522d; color:#e8f5d8; border:1.5px solid #8ca868; padding:9px; font-weight:bold; border-radius:4px; cursor:pointer;">▶ 登录</button>
+            <button id="mp-btn-reg" style="flex:1; background:#3b3318; color:#ffd954; border:1.5px solid #d4be6a; padding:9px; font-weight:bold; border-radius:4px; cursor:pointer;">✨ 注册账号</button>
+          </div>
+          <button id="mp-btn-cancel" style="width:100%; background:#282b24; color:#ccc; border:1px solid #555; padding:8px; font-weight:bold; border-radius:4px; cursor:pointer; margin-top:2px;">✖ 取消（保持游客模式）</button>
+        </div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+
+    const userIn = modal.querySelector('#mp-auth-user');
+    const passIn = modal.querySelector('#mp-auth-pass');
+    const msgEl  = modal.querySelector('#mp-auth-msg');
+
+    const handleAuth = (isReg) => {
+      const res = window.loginOrRegisterAccount(userIn.value, passIn.value, isReg);
+      if (res.ok) {
+        modal.style.display = 'none';
+        if (typeof showToast === 'function') showToast(res.msg);
+      } else {
+        msgEl.innerText = res.msg;
+      }
+    };
+
+    modal.querySelector('#mp-btn-login').onclick  = () => handleAuth(false);
+    modal.querySelector('#mp-btn-reg').onclick    = () => handleAuth(true);
+    modal.querySelector('#mp-btn-cancel').onclick = () => { modal.style.display = 'none'; };
+  };
+  function toggleFriendDrawer() {
+    let drawer = document.getElementById('mp-friend-drawer');
+    if (!drawer) {
+      drawer = document.createElement('div');
+      drawer.id = 'mp-friend-drawer';
+      drawer.style.cssText = 'position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:340px; max-width:92vw; background:rgba(20,24,18,0.98); border:2px solid #4d7c8a; border-radius:6px; padding:14px; color:#e8f5d8; z-index:9995; box-shadow:0 10px 32px rgba(0,0,0,0.9); display:none;';
+      document.body.appendChild(drawer);
+    }
+    if (drawer.style.display === 'block') {
+      drawer.style.display = 'none';
+      return;
+    }
+    drawer.style.display = 'block';
+    renderFriendListUI();
+    window.refreshAllFriendsStatus();
+  }
+
+  function renderFriendListUI() {
+    updateAccountHudBadge();
+    updateStartMenuFriendBtn();
+    const drawer = document.getElementById('mp-friend-drawer');
+    if (!drawer) return;
+
+    const reqHtml = window.accountState.pendingRequests.length === 0
+      ? ''
+      : `<div style="background:#262216; border:1px solid #d4be6a; border-radius:4px; padding:6px 8px; margin-bottom:8px;">
+          <div style="font-size:11.5px; color:#ffd954; font-weight:bold; margin-bottom:4px;">📩 待同意的好友申请：</div>
+          ${window.accountState.pendingRequests.map(reqId => `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:3px 0; font-size:12px;">
+              <span><strong>${reqId}</strong> 请求加你为好友</span>
+              <div style="display:flex; gap:4px;">
+                <button onclick="window.acceptFriendRequest('${reqId}')" style="background:#2b593c; color:#d8ffe6; border:1px solid #66cc88; padding:2px 7px; border-radius:3px; cursor:pointer;">同意</button>
+                <button onclick="window.rejectFriendRequest('${reqId}')" style="background:#4a2323; color:#ffaaaa; border:1px solid #8a3a3a; padding:2px 7px; border-radius:3px; cursor:pointer;">拒绝</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>`;
+
+    const friendsHtml = window.accountState.friends.length === 0
+      ? '<div style="color:#88927c; font-size:12px; text-align:center; padding:16px 0;">暂无已同意的好友，输入对方 ID 发送申请吧！</div>'
+      : window.accountState.friends.map(fid => {
+          const st = window.accountState.friendOnlineMap.get(fid) || { online: false, roomCode: '' };
+          const dotColor = st.online ? '#52ff7f' : '#777777';
+          const statusLabel = st.online ? (st.roomCode ? `在线 · 房间[${st.roomCode}]` : '在线') : '离线';
+          const joinBtn = (st.online && st.roomCode && st.roomCode !== window.mpState.roomCode)
+            ? `<button onclick="window.joinMultiplayerRoom('${st.roomCode}')" style="background:#3d522d; color:#fff; border:1px solid #8ca868; padding:2px 6px; font-size:11px; border-radius:3px; cursor:pointer;">加入</button>`
+            : '';
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; background:#161a14; border:1px solid #333b2e; padding:6px 8px; border-radius:4px; margin-bottom:6px;">
+              <div>
+                <div style="font-size:13px; font-weight:bold; color:#ffd954;">
+                  <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${dotColor}; margin-right:5px;"></span>${fid}
+                </div>
+                <div style="font-size:11px; color:${st.online ? '#9ce673' : '#888'};">${statusLabel}</div>
+              </div>
+              <div style="display:flex; gap:4px;">
+                ${joinBtn}
+                <button onclick="window.removeFriendById('${fid}')" style="background:#4a2323; color:#ffaaaa; border:1px solid #8a3a3a; padding:2px 6px; font-size:11px; border-radius:3px; cursor:pointer;">删除</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+    drawer.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #3a4032; padding-bottom:6px; margin-bottom:8px;">
+        <strong style="color:#99ebff; font-size:13px;">👥 好友中心 (我的ID: ${window.accountState.username})</strong>
+        <button id="mp-friend-close" style="background:none; border:none; color:#aaa; font-size:15px; cursor:pointer;">✖</button>
+      </div>
+      <div style="display:flex; gap:5px; margin-bottom:6px;">
+        <input id="mp-friend-search" type="text" placeholder="搜索玩家名称(ID)发送申请..."
+          style="flex:1; background:#11140f; color:#fff; border:1px solid #4d7c8a; padding:6px 8px; border-radius:3px; font-size:12px;">
+        <button id="mp-friend-add-btn" style="background:#2b593c; color:#d8ffe6; border:1px solid #66cc88; padding:6px 10px; border-radius:3px; font-size:12px; font-weight:bold; cursor:pointer;">发送申请</button>
+      </div>
+      <div id="mp-friend-tip" style="font-size:11px; color:#ffd954; min-height:14px; margin-bottom:6px;"></div>
+      ${reqHtml}
+      <div style="max-height:210px; overflow-y:auto;">${friendsHtml}</div>
+    `;
+
+    drawer.querySelector('#mp-friend-close').onclick = () => { drawer.style.display = 'none'; };
+    const searchIn = drawer.querySelector('#mp-friend-search');
+    const tipEl = drawer.querySelector('#mp-friend-tip');
+    drawer.querySelector('#mp-friend-add-btn').onclick = () => {
+      tipEl.style.color = '#ffd954';
+      tipEl.innerText = '正在发送好友申请...';
+      window.sendFriendRequestById(searchIn.value, (ok, msg) => {
+        tipEl.style.color = ok ? '#9ce673' : '#ff7777';
+        tipEl.innerText = msg;
+        if (ok) searchIn.value = '';
+      });
+    };
+  }
+
+  function showWipeOverlay(isSolo) {
+    if (window.mpState.wipeModalShown) return;
+    window.mpState.wipeModalShown = true;
+    if (document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) {} }
+
+    let overlay = document.getElementById('mp-wipe-overlay');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'mp-wipe-overlay';
+      overlay.style.cssText = 'position:fixed; inset:0; background:rgba(8,4,4,0.92); z-index:9999; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#f0e6c8; text-align:center; padding:20px;';
+      document.body.appendChild(overlay);
+    }
+
+    overlay.innerHTML = `
+      <h2 style="color:#ff5555; letter-spacing:2px; margin-bottom:10px;">${isSolo ? '意识陷入黑暗' : '全队已丧失行动能力'}</h2>
+      <p style="color:#b8b094; font-size:14px; max-width:420px; line-height:1.6;">
+        探索行动失败，你的随身基础档案已保存。点击下方重新部署进入新的层域。
+      </p>
+      <button onclick="location.reload()" style="margin-top:18px; padding:12px 28px; font-size:15px; font-weight:bold; background:#c8be78; color:#111; border:none; border-radius:4px; cursor:pointer;">🔄 重新部署</button>
+    `;
+    overlay.style.display = 'flex';
+  }
+
+    setInterval(() => {
+    const inLobby = isInStartLobby();
+    const accBar = document.getElementById('mp-account-bar');
+    const lobbyBtn = document.getElementById('mp-lobby-friend-btn');
+    const drawer = document.getElementById('mp-friend-drawer');
+
+    if (accBar) accBar.style.display = inLobby ? 'flex' : 'none';
+    if (lobbyBtn) {
+      const startBtn = findStartGameButton();
+      if (startBtn) {
+        const cs = window.getComputedStyle(startBtn);
+        if (cs.width !== '0px') lobbyBtn.style.width = cs.width;
+      }
+      lobbyBtn.style.display = inLobby ? '' : 'none';
+    }
+    if (!inLobby && drawer) drawer.style.display = 'none';
+
+    updateRoomHudBadge();
+  }, 200);
+
+
+  window.addEventListener('load', () => {
+    updateAccountHudBadge();
+    ensureStartMenuFriendButton();
+  });
+})();
