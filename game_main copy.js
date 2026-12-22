@@ -462,8 +462,42 @@ function startGame(targetLevel = 0, inManila = false) {
   applyLevelTheme(targetLevel);
   resetGame();
   if (typeof window.loadPersonalData === 'function') window.loadPersonalData();
+    // 1. 自动隐藏所有大厅与存档页面
   document.getElementById('start-screen').style.display = 'none';
   document.getElementById('end-screen').style.display = 'none';
+  const savesPanel = document.getElementById('lobby-saves-panel');
+  if (savesPanel) {
+    savesPanel.classList.remove('full-drawer-open');
+    savesPanel.style.display = 'none';
+  }
+  const modePanel = document.getElementById('lobby-mode-panel');
+  if (modePanel) modePanel.style.display = 'none';
+
+  // 2. 播放进入后室切入加载动画
+  let loader = document.getElementById('enter-level-loader');
+  if (!loader) {
+    loader = document.createElement('div');
+    loader.id = 'enter-level-loader';
+    loader.style.cssText = 'position:fixed; inset:0; background:#050504; z-index:99999; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#ffd954; font-family:"Courier New",monospace; transition:opacity 0.45s ease;';
+    document.body.appendChild(loader);
+  }
+  loader.style.opacity = '1';
+  loader.style.display = 'flex';
+  loader.innerHTML = `
+    <div style="font-size:18px; font-weight:bold; letter-spacing:3px; margin-bottom:14px;">正在切入 LEVEL ${targetLevel} ...</div>
+    <div style="width:240px; height:5px; background:#1c1b14; border:1px solid #8a7d3b; border-radius:3px; overflow:hidden;">
+      <div id="enter-loader-bar" style="width:0%; height:100%; background:#ffd954; transition:width 0.75s ease-out;"></div>
+    </div>
+  `;
+  requestAnimationFrame(() => {
+    const bar = document.getElementById('enter-loader-bar');
+    if (bar) bar.style.width = '100%';
+  });
+  setTimeout(() => {
+    loader.style.opacity = '0';
+    setTimeout(() => { loader.style.display = 'none'; }, 450);
+  }, 800);
+
   isPlaying = true;
   if (renderer.domElement.requestPointerLock) {
     try { renderer.domElement.requestPointerLock(); } catch (e) {}
@@ -1146,31 +1180,18 @@ window.renderLobbySaveList = function () {
   if (!container) return;
   const saves = getLobbySaves();
 
-  // 置顶的【全服公共后室世界】云端服务器入口
-  const publicCardHtml = `
-    <div class="save-slot-card" style="border: 1.5px solid #52ff7f; background: rgba(20, 42, 26, 0.82); margin-bottom: 10px;">
-      <div>
-        <div style="color: #9ce673; font-weight: bold; font-size: 14px;">🌐 全服公共后室世界 · <span style="font-size:12px; color:#ffe885;">全员共享物资 / 按层级自动分服</span></div>
-        <div style="color: #b8d4be; font-size: 12px; margin-top: 4px;">云端同步：拿走物资不重复刷新 · 退出精确坐标记忆</div>
-      </div>
-      <div style="display: flex; gap: 6px;">
-        <button class="action-btn" style="margin-top:0; padding:6px 16px; font-size:12px; background:#2b593c; border-color:#66cc88;" onclick="enterPublicWorld()">进入公共世界</button>
-      </div>
-    </div>
-  `;
-
   if (saves.length === 0) {
-    container.innerHTML = publicCardHtml + `<div style="padding: 18px; color: #8c8468; font-size: 13px; border: 1px dashed rgba(200,190,120,0.25); border-radius: 4px;">暂无本地私人存档，可直接进入上方【全服公共后室世界】或点击下方【＋ 开始新游戏】</div>`;
+    container.innerHTML = `<div style="padding: 24px 18px; color: #9e967a; font-size: 13px; border: 1px dashed rgba(200,190,120,0.3); border-radius: 4px; text-align: center;">暂无本地生存存档，点击下方【＋ 开始新游戏】创建探索档案</div>`;
     return;
   }
 
-  container.innerHTML = publicCardHtml + saves.map(s => {
+  // 已删掉公共世界与单人/多人模式标签
+  container.innerHTML = saves.map(s => {
     const dateStr = new Date(s.updatedAt).toLocaleString();
-    const modeTag = s.mode === 'multi' ? '👥 多人存档' : '🚶 单人存档';
     return `
       <div class="save-slot-card">
         <div>
-          <div style="color: #ffe885; font-weight: bold; font-size: 14px;">${s.name} · <span style="font-size:12px; color:#9ce673;">${modeTag}</span></div>
+          <div style="color: #ffe885; font-weight: bold; font-size: 14px;">${s.name}</div>
           <div style="color: #9e967a; font-size: 12px; margin-top: 4px;">层级：LEVEL ${s.level} | 种子：#${s.seed} | ${dateStr}</div>
         </div>
         <div style="display: flex; gap: 6px;">
@@ -1182,14 +1203,13 @@ window.renderLobbySaveList = function () {
   }).join('');
 };
 
-window.startNewSaveGame = function (mode) {
+window.startNewSaveGame = function () {
   const saves = getLobbySaves();
   const newSeed = Math.floor(100000 + Math.random() * 900000);
   const slotId = 'save_' + Date.now();
   const slot = {
     id: slotId,
     name: `探索档案 #${saves.length + 1}`,
-    mode: mode, // 'solo' | 'multi'
     level: 0,
     seed: newSeed,
     updatedAt: Date.now()
@@ -1198,14 +1218,14 @@ window.startNewSaveGame = function (mode) {
   setLobbySaves(saves);
   window.activeSaveSlotId = slotId;
 
-  // 彻底清空新槽位的本地记录，确保新存档开局两手空空
   localStorage.removeItem('br3d_personal_save_' + slotId);
   localStorage.removeItem('br3d_world_backup_' + slotId);
 
   if (typeof window.setMazeSeed === 'function') window.setMazeSeed(newSeed);
   startGame(0, false);
 
-  if (mode === 'multi' && typeof window.hostMultiplayerRoom === 'function') {
+  // 默认直接开启可联机房间
+  if (typeof window.hostMultiplayerRoom === 'function') {
     window.hostMultiplayerRoom();
   }
 };
@@ -1221,10 +1241,12 @@ window.loadLobbySaveSlot = function (slotId) {
   if (typeof window.setMazeSeed === 'function') window.setMazeSeed(slot.seed);
   startGame(slot.level || 0, false);
 
-  if (slot.mode === 'multi' && typeof window.hostMultiplayerRoom === 'function') {
+  // 默认直接开启可联机房间
+  if (typeof window.hostMultiplayerRoom === 'function') {
     window.hostMultiplayerRoom();
   }
 };
+
 
 window.deleteLobbySaveSlot = function (slotId) {
   localStorage.removeItem('br3d_personal_save_' + slotId);

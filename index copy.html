@@ -220,8 +220,8 @@
           onclick="showLobbyStep('entry')">
           ← 返回
         </button>
-        <button class="action-btn" style="margin-top: 0; padding: 10px 24px; font-size: 15px; flex: 1;"
-          onclick="showLobbyStep('mode')">
+             <button class="action-btn" style="margin-top: 0; padding: 10px 24px; font-size: 15px; flex: 1;"
+          onclick="startNewSaveGame()">
           ＋ 开始新游戏
         </button>
       </div>
@@ -298,8 +298,10 @@
   <!-- 按顺序引入所有拆分后的模块脚本（将对应的 .txt 重命名为 .js 放入同级目录即可） -->
   <script src="menu.js"></script>
   <script src="multiplayer.js"></script>
+  <script src="pvp_3v3.js"></script>
+  <script src="local_sync_patch.js"></script>
   <script src="comms_mobile.js"></script>
-  <script src="cloud_levels.js"></script>
+ <!-- <script src="cloud_levels.js"></script> -->
   <script src="textures_audio.js"></script>
   <script src="scene_lighting.js"></script>
   <script src="maze_builder.js"></script>

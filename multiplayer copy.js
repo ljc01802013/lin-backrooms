@@ -28,6 +28,7 @@
   if (window.__backroomsMultiplayerLoaded) return;
   window.__backroomsMultiplayerLoaded = true;
 
+  const AUTO_LOGIN_KEY    = 'br3d_auto_login_cred_v1';
   const ACCOUNTS_DB_KEY   = 'br3d_accounts_db_v1';
   const LAST_ACCOUNT_KEY  = 'br3d_last_logged_user_v1';
   const GUEST_SAVE_KEY    = 'br3d_guest_save_v1';
@@ -244,6 +245,7 @@
     window.accountState.pendingRequests = [];
     window.accountState.friendOnlineMap.clear();
     localStorage.removeItem(LAST_ACCOUNT_KEY);
+    localStorage.removeItem(AUTO_LOGIN_KEY);
 
     const drawer = document.getElementById('mp-friend-drawer');
     if (drawer) drawer.style.display = 'none';
@@ -835,6 +837,7 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       window.onReceiveChatMessage(senderId, msg);
       return;
     }
+    if (window.Backrooms3v3) window.Backrooms3v3.onMessage(msg);
 
     if (msg.type === 'PEER_LIST' && Array.isArray(msg.peers)) {
 
@@ -1121,7 +1124,7 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     btn.innerText = `👥 好友${badgeTxt}`;
   }
 
-  window.showAuthModal = function () {
+   window.showAuthModal = function () {
     if (document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) {} }
     let modal = document.getElementById('mp-auth-modal');
     if (!modal) {
@@ -1133,15 +1136,22 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     }
 
     const lastUser = localStorage.getItem(LAST_ACCOUNT_KEY) || '';
+    let savedCred = null;
+    try { savedCred = JSON.parse(localStorage.getItem(AUTO_LOGIN_KEY) || 'null'); } catch (e) {}
+
     modal.innerHTML = `
       <div style="background:#1c1f18; border:2px solid #d4be6a; border-radius:6px; padding:24px; width:100%; max-width:360px; color:#f0e6c8; box-shadow:0 10px 30px rgba(0,0,0,0.85);">
         <h3 style="margin:0 0 8px 0; color:#ffd954; text-align:center; letter-spacing:2px;">🪪 探索者账号登录</h3>
         <p style="margin:0 0 14px 0; font-size:12px; color:#b8b094; text-align:center;">输入名称（作为游戏内显示 ID）与密码登录或注册</p>
         <div style="display:flex; flex-direction:column; gap:10px;">
-          <input id="mp-auth-user" type="text" maxlength="16" placeholder="玩家名称 / 游戏 ID" value="${lastUser}"
+          <input id="mp-auth-user" type="text" maxlength="16" placeholder="玩家名称 / 游戏 ID" value="${savedCred?.u || lastUser}"
             style="background:#11140f; color:#ffd954; border:1.5px solid #5c7349; padding:9px 10px; border-radius:4px; font-family:inherit; font-size:14px;">
-          <input id="mp-auth-pass" type="password" maxlength="24" placeholder="账号密码"
+          <input id="mp-auth-pass" type="password" maxlength="24" placeholder="账号密码" value="${savedCred?.p || ''}"
             style="background:#11140f; color:#fff; border:1.5px solid #5c7349; padding:9px 10px; border-radius:4px; font-family:inherit; font-size:14px;">
+          <label style="display:flex; align-items:center; gap:6px; font-size:12px; color:#b8c2a8; cursor:pointer; user-select:none;">
+            <input id="mp-auto-login-chk" type="checkbox" ${savedCred ? 'checked' : ''} style="accent-color:#8ca868; cursor:pointer;">
+            <span>下次自动登录此账号</span>
+          </label>
           <div id="mp-auth-msg" style="font-size:12px; color:#ff7777; min-height:18px; text-align:center;"></div>
           <div style="display:flex; gap:8px;">
             <button id="mp-btn-login" style="flex:1; background:#3d522d; color:#e8f5d8; border:1.5px solid #8ca868; padding:9px; font-weight:bold; border-radius:4px; cursor:pointer;">▶ 登录</button>
@@ -1153,24 +1163,46 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     `;
     modal.style.display = 'flex';
 
-    const userIn = modal.querySelector('#mp-auth-user');
-    const passIn = modal.querySelector('#mp-auth-pass');
-    const msgEl  = modal.querySelector('#mp-auth-msg');
+    const userIn  = modal.querySelector('#mp-auth-user');
+    const passIn  = modal.querySelector('#mp-auth-pass');
+    const autoChk = modal.querySelector('#mp-auto-login-chk');
+    const msgEl   = modal.querySelector('#mp-auth-msg');
 
     const handleAuth = (isReg) => {
-      const res = window.loginOrRegisterAccount(userIn.value, passIn.value, isReg);
+      const uVal = userIn.value;
+      const pVal = passIn.value;
+      const res = window.loginOrRegisterAccount(uVal, pVal, isReg);
       if (res.ok) {
+        if (autoChk && autoChk.checked) {
+          localStorage.setItem(AUTO_LOGIN_KEY, JSON.stringify({ u: uVal.trim(), p: pVal.trim() }));
+        } else {
+          localStorage.removeItem(AUTO_LOGIN_KEY);
+        }
         modal.style.display = 'none';
         if (typeof showToast === 'function') showToast(res.msg);
       } else {
         msgEl.innerText = res.msg;
+        // 密码错误或校验失败时清空密码框并自动聚焦
+        passIn.value = '';
+        passIn.focus();
       }
     };
 
     modal.querySelector('#mp-btn-login').onclick  = () => handleAuth(false);
     modal.querySelector('#mp-btn-reg').onclick    = () => handleAuth(true);
     modal.querySelector('#mp-btn-cancel').onclick = () => { modal.style.display = 'none'; };
+
+    // 若已保存自动登录凭据且当前未处于刚退出状态，延迟 150ms 自动完成登录
+    if (savedCred && savedCred.u && savedCred.p && !window.accountState.loggedIn) {
+      msgEl.style.color = '#ffd954';
+      msgEl.innerText = `正在自动登录 [${savedCred.u}] ...`;
+      setTimeout(() => {
+        if (modal.style.display !== 'none') handleAuth(false);
+      }, 150);
+    }
   };
+
+  
   function toggleFriendDrawer() {
     let drawer = document.getElementById('mp-friend-drawer');
     if (!drawer) {
