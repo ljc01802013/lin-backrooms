@@ -33,15 +33,30 @@
   const LAST_ACCOUNT_KEY  = 'br3d_last_logged_user_v1';
   const GUEST_SAVE_KEY    = 'br3d_guest_save_v1';
   const MAX_ROOM_PLAYERS  = Infinity;
-  const PEER_CONFIG = {
+   const PEER_CONFIG = window.PEER_CONFIG = {
     debug: 0,
     config: {
       iceServers: [
-        { urls: 'stun:stun.miwifi.com:3478' },
-        { urls: 'stun:stun.qq.com:3478' },
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        { urls: 'stun:stun.l.google.com:19302' }
-      ]
+        { urls: 'stun:stun.' + 'qq.com:3478' },
+        { urls: 'stun:stun.' + 'miwifi.com:3478' },
+        { urls: 'stun:stun.' + 'cloudflare.com:3478' },
+        {
+          urls: 'turn:openrelay.' + 'metered.ca:80',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        },
+        {
+          urls: 'turn:openrelay.' + 'metered.ca:443',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        },
+        {
+          urls: 'turn:openrelay.' + 'metered.ca:443?transport=tcp',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        }
+      ],
+      iceTransportPolicy: 'all'
     }
   };
 
@@ -1082,8 +1097,8 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       /开始游戏|单人探索|Start Game|Play/i.test((b.innerText || '').trim())
     ) || null;
   }
-
   function ensureStartMenuFriendButton() {
+    let accBtn = document.getElementById('mp-lobby-account-btn');
     let btn = document.getElementById('mp-lobby-friend-btn');
     const startBtn = findStartGameButton();
 
@@ -1112,6 +1127,21 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
         document.body.appendChild(btn);
       }
     }
+
+    if (!accBtn) {
+      accBtn = document.createElement('button');
+      accBtn.id = 'mp-lobby-account-btn';
+      accBtn.onclick = () => {
+        if (typeof window.showAccountCenterModal === 'function') {
+          window.showAccountCenterModal();
+        } else {
+          showAuthModal();
+        }
+      };
+      accBtn.style.cssText = 'display:block; background:#141812; color:#ffd954; border:2px solid #8ca868; padding:8px 14px; font-family:inherit; font-size:13.5px; font-weight:bold; border-radius:4px; cursor:pointer; box-sizing:border-box; margin-bottom:6px;';
+      btn.insertAdjacentElement('beforebegin', accBtn);
+    }
+
     updateStartMenuFriendBtn();
   }
 
@@ -1157,7 +1187,7 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
             <button id="mp-btn-login" style="flex:1; background:#3d522d; color:#e8f5d8; border:1.5px solid #8ca868; padding:9px; font-weight:bold; border-radius:4px; cursor:pointer;">▶ 登录</button>
             <button id="mp-btn-reg" style="flex:1; background:#3b3318; color:#ffd954; border:1.5px solid #d4be6a; padding:9px; font-weight:bold; border-radius:4px; cursor:pointer;">✨ 注册账号</button>
           </div>
-          <button id="mp-btn-cancel" style="width:100%; background:#282b24; color:#ccc; border:1px solid #555; padding:8px; font-weight:bold; border-radius:4px; cursor:pointer; margin-top:2px;">✖ 取消（保持游客模式）</button>
+         <button id="mp-btn-cancel" style="width:100%; background:#282b24; color:#ccc; border:1px solid #555; padding:8px; font-weight:bold; border-radius:4px; cursor:pointer; margin-top:2px;">✖ 取消</button>
         </div>
       </div>
     `;
@@ -1318,29 +1348,206 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     overlay.style.display = 'flex';
   }
 
-    setInterval(() => {
+      // 编码/解码跨设备账号码（支持中文昵称与完整进度）
+  function encodeAccountCode(payloadObj) {
+    const jsonStr = JSON.stringify(payloadObj);
+    const bytes = new TextEncoder().encode(jsonStr);
+    let bin = '';
+    bytes.forEach(b => { bin += String.fromCharCode(b); });
+    return 'BR3D_ACC_' + btoa(bin);
+  }
+
+  function decodeAccountCode(rawCode) {
+    const clean = String(rawCode || '').trim();
+    if (!clean.startsWith('BR3D_ACC_')) throw new Error('账号码格式不正确，必须以 BR3D_ACC_ 开头');
+    const bin = atob(clean.slice(9));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  window.showAccountCenterModal = function () {
+    if (document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) {} }
+    let modal = document.getElementById('mp-account-center-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'mp-account-center-modal';
+      modal.style.cssText = 'position:fixed; inset:0; background:rgba(8,10,8,0.88); z-index:9997; display:flex; align-items:center; justify-content:center; padding:16px;';
+      modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
+      document.body.appendChild(modal);
+    }
+
+    const isLogged = window.accountState.loggedIn;
+    const curUser = window.accountState.username;
+
+    modal.innerHTML = `
+      <div style="background:#1c1f18; border:2px solid #d4be6a; border-radius:6px; padding:20px; width:100%; max-width:410px; color:#f0e6c8; box-shadow:0 12px 35px rgba(0,0,0,0.9);">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #444; padding-bottom:8px; margin-bottom:12px;">
+          <strong style="color:#ffd954; font-size:15px;">🪪 账号管理与跨设备继承</strong>
+          <button id="acc-center-close" style="background:none; border:none; color:#aaa; font-size:16px; cursor:pointer;">✖</button>
+        </div>
+
+        <div style="background:#141711; border:1px solid #4c593e; border-radius:4px; padding:10px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center;">
+          <div>
+            <div style="font-size:11px; color:#9aa38c;">当前身份状态</div>
+            <div style="font-size:14px; font-weight:bold; color:${isLogged ? '#ffd954' : '#b8c2a8'};">
+              ${isLogged ? `🆔 ${curUser}（正式账号）` : `👤 ${curUser}（游客模式）`}
+            </div>
+          </div>
+          <button id="acc-switch-btn" style="background:#3d522d; color:#e8f5d8; border:1px solid #8ca868; padding:6px 12px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">
+            ${isLogged ? '🔄 切换账号' : '▶ 登录 / 注册'}
+          </button>
+        </div>
+
+        <div style="background:#242014; border:1px solid #a88f42; border-radius:4px; padding:9px 11px; margin-bottom:12px; font-size:12px; color:#f3e5ab; line-height:1.5;">
+          💡 <strong>跨设备找回提示：</strong><br>
+          1. 换手机/新电脑前，点击下方【导出账号码】保存代码即可一键恢复；<br>
+          2. <strong>若忘记导出</strong>，只要让<strong>旧设备保持本网页在线</strong>，也可通过【连旧设备同步】输入账号 ID 直接点对点找回账号！
+          ${typeof window.openCloudSyncModal === 'function' ? `<div style="margin-top:6px;"><button id="acc-p2p-recover-btn" style="background:#3b3318; color:#ffd954; border:1px solid #d4be6a; padding:4px 10px; border-radius:3px; cursor:pointer; font-size:11.5px; font-weight:bold;">📡 连旧设备在线找回账号</button></div>` : ''}
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button id="acc-export-btn" style="width:100%; background:#2b4759; color:#d8f3ff; border:1px solid #5da2c7; padding:9px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:13px;">
+            📤 导出当前账号码（复制并转移到其他设备）
+          </button>
+          <textarea id="acc-code-area" rows="3" placeholder="在此粘贴从其他设备导出的 BR3D_ACC_... 账号码，或点击上方导出查看..."
+            style="width:100%; box-sizing:border-box; background:#11140f; color:#9ce673; border:1px solid #5c7349; border-radius:4px; padding:8px; font-family:monospace; font-size:11.5px; resize:none;"></textarea>
+          <button id="acc-import-btn" style="width:100%; background:#3b3318; color:#ffd954; border:1px solid #d4be6a; padding:9px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:13px;">
+            📥 导入账号码（恢复账号与背包进度）
+          </button>
+        </div>
+        <div id="acc-center-msg" style="font-size:12px; min-height:16px; margin-top:8px; text-align:center;"></div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+
+    const codeArea = modal.querySelector('#acc-code-area');
+    const msgEl = modal.querySelector('#acc-center-msg');
+
+    modal.querySelector('#acc-center-close').onclick = () => { modal.style.display = 'none'; };
+     modal.querySelector('#acc-switch-btn').onclick = () => {
+    modal.style.display = 'none';
+    const prevUser = window.accountState.loggedIn ? window.accountState.username : null;
+    const prevPass = prevUser ? (getAccountsDB()[prevUser]?.password || null) : null;
+    if (isLogged) window.logoutAccount();
+    showAuthModal();
+    const authModal = document.getElementById('mp-auth-modal');
+    const cancelBtn = authModal?.querySelector('#mp-btn-cancel');
+    if (cancelBtn && prevUser && prevPass) {
+      cancelBtn.style.display = 'block';
+      cancelBtn.onclick = () => {
+        window.loginOrRegisterAccount(prevUser, prevPass, false);
+        authModal.style.display = 'none';
+      };
+    }
+  };
+
+    const p2pBtn = modal.querySelector('#acc-p2p-recover-btn');
+    if (p2pBtn) {
+      p2pBtn.onclick = () => {
+        modal.style.display = 'none';
+        window.openCloudSyncModal();
+      };
+    }
+
+    // 导出账号码
+    modal.querySelector('#acc-export-btn').onclick = () => {
+      if (!window.accountState.loggedIn) {
+        msgEl.style.color = '#ff7777';
+        msgEl.innerText = '⚠️ 游客模式无法导出账号码，请先点击上方【登录 / 注册】！';
+        return;
+      }
+      window.savePersonalData();
+      const db = getAccountsDB();
+      const rec = db[window.accountState.username];
+      if (!rec) return;
+
+      const codeStr = encodeAccountCode({
+        v: 1,
+        username: window.accountState.username,
+        record: rec
+      });
+      codeArea.value = codeStr;
+      codeArea.select();
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(codeStr).catch(() => {});
+      }
+      msgEl.style.color = '#9ce673';
+      msgEl.innerText = `✅ 已生成并复制 [${window.accountState.username}] 的账号码！请妥善保存。`;
+    };
+
+    // 导入账号码
+    modal.querySelector('#acc-import-btn').onclick = () => {
+      try {
+        const parsed = decodeAccountCode(codeArea.value);
+        if (!parsed || !parsed.username || !parsed.record || !parsed.record.password) {
+          throw new Error('账号码数据残缺，请检查是否完整复制！');
+        }
+        const db = getAccountsDB();
+        db[parsed.username] = parsed.record;
+        saveAccountsDB(db);
+
+        const res = window.loginOrRegisterAccount(parsed.username, parsed.record.password, false);
+        if (res.ok) {
+          msgEl.style.color = '#9ce673';
+          msgEl.innerText = `🎉 导入成功！已自动登录账号 [${parsed.username}] 并恢复全部进度！`;
+          if (typeof showToast === 'function') showToast(`🎉 账号 [${parsed.username}] 导入并恢复成功！`);
+          setTimeout(() => { modal.style.display = 'none'; }, 1000);
+        } else {
+          msgEl.style.color = '#ff7777';
+          msgEl.innerText = res.msg;
+        }
+      } catch (err) {
+        msgEl.style.color = '#ff7777';
+        msgEl.innerText = '❌ 导入失败：' + (err.message || '无效的账号码');
+      }
+    };
+  };
+   setInterval(() => {
     const inLobby = isInStartLobby();
     const accBar = document.getElementById('mp-account-bar');
+    // 隐藏左上角重复的账号状态条，统一由下方的【🪪 账号】按钮管理
+    if (accBar) accBar.style.display = 'none';
+
     const lobbyBtn = document.getElementById('mp-lobby-friend-btn');
+    let accBtn = document.getElementById('mp-lobby-account-btn');
     const drawer = document.getElementById('mp-friend-drawer');
 
-    if (accBar) accBar.style.display = inLobby ? 'flex' : 'none';
-    if (lobbyBtn) {
-      const startBtn = findStartGameButton();
-      if (startBtn) {
-        const cs = window.getComputedStyle(startBtn);
-        if (cs.width !== '0px') lobbyBtn.style.width = cs.width;
-      }
-      lobbyBtn.style.display = inLobby ? '' : 'none';
+    // 若按钮尚未创建（例如 load 事件已提前结束），立即自动创建
+    if (inLobby && (!lobbyBtn || !accBtn)) {
+      ensureStartMenuFriendButton();
+      accBtn = document.getElementById('mp-lobby-account-btn');
     }
-    if (!inLobby && drawer) drawer.style.display = 'none';
 
+    if (lobbyBtn) {
+      lobbyBtn.style.display = inLobby ? '' : 'none';
+
+      if (accBtn) {
+        if (accBtn.nextElementSibling !== lobbyBtn && lobbyBtn.parentElement) {
+          lobbyBtn.insertAdjacentElement('beforebegin', accBtn);
+        }
+        const fcs = window.getComputedStyle(lobbyBtn);
+        if (fcs.width && fcs.width !== '0px') accBtn.style.width = fcs.width;
+        accBtn.style.marginLeft = fcs.marginLeft;
+        accBtn.style.marginTop = fcs.marginTop;
+        accBtn.innerText = window.accountState.loggedIn
+          ? `🪪 账号 (${window.accountState.username})`
+          : '🪪 账号 (游客/导入)';
+        accBtn.style.display = inLobby ? 'block' : 'none';
+      }
+    }
+
+    if (!inLobby && drawer) drawer.style.display = 'none';
     updateRoomHudBadge();
   }, 200);
 
-
-  window.addEventListener('load', () => {
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', () => {
+      updateAccountHudBadge();
+      ensureStartMenuFriendButton();
+    });
+  } else {
     updateAccountHudBadge();
     ensureStartMenuFriendButton();
-  });
+  }
 })();

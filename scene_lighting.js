@@ -46,7 +46,8 @@ hemiLight.position.set(0, 3.6, 0);
 scene.add(hemiLight);
 const dirLight = hemiLight;
 
-scene.fog = new THREE.FogExp2(0x1f1c12, 0.052);
+scene.fog = new THREE.Fog(0x0c0b08, 8, 30);
+
 
 // 3. 随身轮廓补光（严格保持 0，不开手电时角色周围绝不自带光环）
 const bodyFillLight = new THREE.PointLight(0xffefc2, 0, 2.5);

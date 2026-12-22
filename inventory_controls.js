@@ -769,8 +769,9 @@ function checkWallCollision(nx, nz) {
   }
 
 
-  // 4. 迷宫墙壁、2号柱子、3号窥视墙碰撞
-  const checkPad = PLAYER_RADIUS + 0.25;
+  // 4. 十字薄隔断墙（半厚0.21m）、粗/细柱子与3号窥视墙碰撞（与渲染 1:1 严格对齐）
+  const wallHalfThick = 0.21;
+  const checkPad = PLAYER_RADIUS + 0.5;
   const minC = Math.floor((nx - checkPad + CELL_SIZE / 2) / CELL_SIZE);
   const maxC = Math.floor((nx + checkPad + CELL_SIZE / 2) / CELL_SIZE);
   const minR = Math.floor((nz - checkPad + CELL_SIZE / 2) / CELL_SIZE);
@@ -779,23 +780,67 @@ function checkWallCollision(nx, nz) {
   for (let r = minR; r <= maxR; r++) {
     for (let c = minC; c <= maxC; c++) {
       const cell = (r < 0 || r >= ROWS || c < 0 || c >= COLS) ? 1 : MAZE[r][c];
-      if (cell === 1) {
+      const cx = c * CELL_SIZE;
+      const cz = r * CELL_SIZE;
+
+
+            if (cell === 1) {
         if (typeof exitDoorOpened !== 'undefined' && exitDoorOpened && typeof exitPos !== 'undefined' && Math.hypot(nx - exitPos.x, nz - exitPos.z) < 1.45) {
           continue;
         }
-        if (Math.abs(nx - c * CELL_SIZE) < CELL_SIZE / 2 + PLAYER_RADIUS && Math.abs(nz - r * CELL_SIZE) < CELL_SIZE / 2 + PLAYER_RADIUS) {
-          return true;
+        const isWallN = r > 0 && (MAZE[r - 1][c] === 1 || MAZE[r - 1][c] === 3);
+        const isWallS = r + 1 < ROWS && (MAZE[r + 1][c] === 1 || MAZE[r + 1][c] === 3);
+        const isWallW = c > 0 && (MAZE[r][c - 1] === 1 || MAZE[r][c - 1] === 3);
+        const isWallE = c + 1 < COLS && (MAZE[r][c + 1] === 1 || MAZE[r][c + 1] === 3);
+
+        if (isWallW || isWallE || (!isWallN && !isWallS)) {
+          if (Math.abs(nx - cx) < CELL_SIZE / 2 + PLAYER_RADIUS && Math.abs(nz - cz) < wallHalfThick + PLAYER_RADIUS) {
+            return true;
+          }
         }
-      } else if (cell === 3) {
-        const slitHalf = CELL_SIZE / 2 + PLAYER_RADIUS + 0.18;
-        if (Math.abs(nx - c * CELL_SIZE) < slitHalf && Math.abs(nz - r * CELL_SIZE) < slitHalf) {
+        if (isWallN || isWallS) {
+          if (Math.abs(nx - cx) < wallHalfThick + PLAYER_RADIUS && Math.abs(nz - cz) < CELL_SIZE / 2 + PLAYER_RADIUS) {
+            return true;
+          }
+        }
+          } else if (cell === 3) {
+        // 3号窥视缝碰撞箱：与渲染完全一致，两片墙有实体碰撞，中间 0.45m 细缝无空气墙
+        const isWallLR = (MAZE[r][c - 1] === 1 || MAZE[r][c + 1] === 1);
+        const gapWidth = 0.45;
+        const halfPiece = (CELL_SIZE - gapWidth) / 2;
+        const offset = halfPiece / 2 + gapWidth / 2;
+        const halfLen = halfPiece / 2;
+
+        const p1x = cx + (isWallLR ? -offset : 0);
+        const p1z = cz + (isWallLR ? 0 : -offset);
+        const p2x = cx + (isWallLR ? offset : 0);
+        const p2z = cz + (isWallLR ? 0 : offset);
+
+        const hw = isWallLR ? halfLen : wallHalfThick;
+        const hd = isWallLR ? wallHalfThick : halfLen;
+
+        if ((Math.abs(nx - p1x) < hw + PLAYER_RADIUS && Math.abs(nz - p1z) < hd + PLAYER_RADIUS) ||
+            (Math.abs(nx - p2x) < hw + PLAYER_RADIUS && Math.abs(nz - p2z) < hd + PLAYER_RADIUS)) {
           return true;
         }
       } else if (cell === 2) {
-        const pHalf = (CELL_SIZE * PILLAR_SCALE) / 2 + PLAYER_RADIUS;
-        if (Math.abs(nx - c * CELL_SIZE) < pHalf && Math.abs(nz - r * CELL_SIZE) < pHalf) {
+
+        // 与渲染严格一致：Level 1 粗柱 0.62，Level 0 细柱 0.35
+        const pScale = currentLevel === 1 ? 0.62 : PILLAR_SCALE;
+        const pHalf = (CELL_SIZE * pScale) / 2 + PLAYER_RADIUS;
+        if (Math.abs(nx - cx) < pHalf && Math.abs(nz - cz) < pHalf) {
           return true;
         }
+      }
+    }
+  }
+
+  // 5. 工作台、祭坛等自定义场景物体碰撞箱
+  if (Array.isArray(window.customObstacleBoxes)) {
+    for (const box of window.customObstacleBoxes) {
+      if (box.level !== undefined && box.level !== currentLevel) continue;
+      if (Math.abs(nx - box.x) < box.halfW + PLAYER_RADIUS && Math.abs(nz - box.z) < box.halfD + PLAYER_RADIUS) {
+        return true;
       }
     }
   }

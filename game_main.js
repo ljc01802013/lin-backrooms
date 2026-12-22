@@ -74,9 +74,9 @@ function applyLevelTheme(level) {
   if (hudTitle) hudTitle.innerText = `REC ● LEVEL ${level}`;
 
       if (level === 0) {
-    if (!scene.background) scene.background = new THREE.Color(0x1f1c12);
-    else scene.background.setHex(0x1f1c12);
-    if (scene.fog) scene.fog.color.setHex(0x1f1c12);
+  if (!scene.background) scene.background = new THREE.Color(0x0c0b08);
+  else scene.background.setHex(0x0c0b08);
+  scene.fog = new THREE.Fog(0x0c0b08, 10, 35);
     ambientLight.color.setHex(0xf5eccd);
     ambientLight.intensity = 0.16;
     if (typeof hemiLight !== 'undefined') {
@@ -91,9 +91,9 @@ function applyLevelTheme(level) {
     floorMat.color.setHex(0xe8d9a8);
     floorMat.emissive.setHex(0x1a160a);
   } else {
-    if (!scene.background) scene.background = new THREE.Color(0x080b10);
-    else scene.background.setHex(0x080b10);
-    if (scene.fog) scene.fog.color.setHex(0x080b10);
+      if (!scene.background) scene.background = new THREE.Color(0x06080c);
+      else scene.background.setHex(0x06080c);
+scene.fog = new THREE.Fog(0x06080c, 8, 28);
     ambientLight.color.setHex(0x778899);
     ambientLight.intensity = 0.28;
     if (typeof hemiLight !== 'undefined') {
@@ -142,34 +142,66 @@ function loadMazeLayout(level) {
 
   const validTapeCells = new Array();
 
-  for (let r = 0; r !== ROWS; r++) {
+   for (let r = 0; r !== ROWS; r++) {
     for (let c = 0; c !== COLS; c++) {
       const cell = MAZE[r][c];
       LIT_CELLS[r][c] = (cell === 0);
 
-      if (cell === 1 || cell === 2) {
+           if (cell === 1) {
+        const isWallN = r > 0 && (MAZE[r - 1][c] === 1 || MAZE[r - 1][c] === 3);
+        const isWallS = r + 1 < ROWS && (MAZE[r + 1][c] === 1 || MAZE[r + 1][c] === 3);
+        const isWallW = c > 0 && (MAZE[r][c - 1] === 1 || MAZE[r][c - 1] === 3);
+        const isWallE = c + 1 < COLS && (MAZE[r][c + 1] === 1 || MAZE[r][c + 1] === 3);
+        const thinRatio = 0.42 / CELL_SIZE;
+
+        // 1) 东西向连续薄墙（只要左右有墙，或者上下左右全无墙，就铺横向薄板）
+        if (isWallW || isWallE || (!isWallN && !isWallS)) {
+          dummy.position.set(c * CELL_SIZE, WALL_HEIGHT / 2, r * CELL_SIZE);
+          dummy.scale.set(1, 1, thinRatio);
+          dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix();
+          wallInstanced.setMatrixAt(wIdx, dummy.matrix);
+          wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
+          wIdx++;
+        }
+        // 2) 南北向连续薄墙（只要上下有墙，就铺纵向薄板，与横向形成无缝L型/T型/十字薄墙）
+        if (isWallN || isWallS) {
+          dummy.position.set(c * CELL_SIZE, WALL_HEIGHT / 2, r * CELL_SIZE);
+          dummy.scale.set(thinRatio, 1, 1);
+          dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix();
+          wallInstanced.setMatrixAt(wIdx, dummy.matrix);
+          wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
+          wIdx++;
+        }
+      } else if (cell === 2) {
+        // Level 1 保留 0.62 粗混凝土柱，Level 0 保持 0.35 细柱
+        const pScale = level === 1 ? 0.62 : PILLAR_SCALE;
         dummy.position.set(c * CELL_SIZE, WALL_HEIGHT / 2, r * CELL_SIZE);
-        const pScale = cell === 2 ? (level === 1 ? 0.62 : PILLAR_SCALE) : 1;
         dummy.scale.set(pScale, 1, pScale);
         dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
         wallInstanced.setMatrixAt(wIdx, dummy.matrix);
         wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
         wIdx++;
-      } else if (cell === 3) {
-        const isHorizontalGap = (MAZE[r][c - 1] === 0 && MAZE[r][c + 1] === 0);
-        const halfPiece = (CELL_SIZE - 0.35) / 2;
-        const offset = halfPiece / 2 + 0.175;
+       } else if (cell === 3) {
+        // 3号窥视缝：与左右/上下相邻薄墙连成一整面直墙，正中间留出 0.45m 窄缝
+        const isWallLR = (MAZE[r][c - 1] === 1 || MAZE[r][c + 1] === 1);
+        const gapWidth = 0.45; // 中间窥视缝宽度
+        const halfPiece = (CELL_SIZE - gapWidth) / 2;
+        const offset = halfPiece / 2 + gapWidth / 2;
+        const thinRatio = 0.42 / CELL_SIZE;
+        const pieceRatio = halfPiece / CELL_SIZE;
 
         dummy.position.set(
-          c * CELL_SIZE + (isHorizontalGap ? 0 : -offset),
+          c * CELL_SIZE + (isWallLR ? -offset : 0),
           WALL_HEIGHT / 2,
-          r * CELL_SIZE + (isHorizontalGap ? -offset : 0)
+          r * CELL_SIZE + (isWallLR ? 0 : -offset)
         );
         dummy.scale.set(
-          isHorizontalGap ? 1 : halfPiece / CELL_SIZE,
+          isWallLR ? pieceRatio : thinRatio,
           1,
-          isHorizontalGap ? halfPiece / CELL_SIZE : 1
+          isWallLR ? thinRatio : pieceRatio
         );
         dummy.rotation.set(0, 0, 0);
         dummy.updateMatrix();
@@ -178,9 +210,9 @@ function loadMazeLayout(level) {
         wIdx++;
 
         dummy.position.set(
-          c * CELL_SIZE + (isHorizontalGap ? 0 : offset),
+          c * CELL_SIZE + (isWallLR ? offset : 0),
           WALL_HEIGHT / 2,
-          r * CELL_SIZE + (isHorizontalGap ? offset : 0)
+          r * CELL_SIZE + (isWallLR ? 0 : offset)
         );
         dummy.updateMatrix();
         wallInstanced.setMatrixAt(wIdx, dummy.matrix);
@@ -274,13 +306,18 @@ function loadMazeLayout(level) {
     exitDoorGroup.visible = false;
     exitGlow.visible = false;
 
-    const wallCandidates = [];
+       const wallCandidates = [];
     for (let r = 2; r < ROWS - 2; r++) {
       for (let c = 2; c < COLS - 2; c++) {
         if (MAZE[r][c] === 1) {
-          const hasOpen = (MAZE[r - 1][c] === 0 || MAZE[r + 1][c] === 0 || MAZE[r][c - 1] === 0 || MAZE[r][c + 1] === 0);
+          const isWallN = MAZE[r - 1][c] === 1 || MAZE[r - 1][c] === 3;
+          const isWallS = MAZE[r + 1][c] === 1 || MAZE[r + 1][c] === 3;
+          const isWallW = MAZE[r][c - 1] === 1 || MAZE[r][c - 1] === 3;
+          const isWallE = MAZE[r][c + 1] === 1 || MAZE[r][c + 1] === 3;
+          const isStraightLR = (isWallW || isWallE) && !isWallN && !isWallS && (MAZE[r - 1][c] === 0 || MAZE[r + 1][c] === 0);
+          const isStraightNS = (isWallN || isWallS) && !isWallW && !isWallE && (MAZE[r][c - 1] === 0 || MAZE[r][c + 1] === 0);
           const notManila = !(r >= 17 && r <= 23 && c >= 17 && c <= 23);
-          if (hasOpen && notManila) wallCandidates.push({ r, c });
+          if ((isStraightLR || isStraightNS) && notManila) wallCandidates.push({ r, c });
         }
       }
     }
@@ -447,6 +484,7 @@ function resetGame() {
   if (botLid) botLid.style.height = '0%';
 
   if (typeof resetEntityForLevel === 'function') resetEntityForLevel(currentLevel);
+  if (typeof window.initLevel1EntitiesAndBenches === 'function') window.initLevel1EntitiesAndBenches();
   levelStartTime = performance.now();
   updateChunkCulling(true);
 }
@@ -839,6 +877,7 @@ function animate(now) {
 
     // === 2. 调用独立实体管理器驱动追踪 AI（Level 0 自动跳过无实体） ===
   if (typeof updateEntityAI === 'function' && updateEntityAI(dt)) return;
+  if (typeof window.updateLevel1EntitiesTick === 'function') window.updateLevel1EntitiesTick(dt, now * 0.001);
   pathDots.forEach(d => d.visible = false);
  
    // 驱动马尼拉安全屋 4 扇独立木门旋转、推挤与准星检测
@@ -905,11 +944,12 @@ function animate(now) {
             }
           }
 
+          const wallSurfaceOffset = 0.22; // 紧贴 0.42m 薄隔断墙表面（半厚 0.21m + 0.01m 防闪烁间隙）
           let ox = 0, oz = 0, rotY = 0;
-          if (bestPicked.r + 1 < ROWS && MAZE[bestPicked.r + 1][bestPicked.c] === 0) { oz = CELL_SIZE * 0.508; rotY = 0; }
-          else if (bestPicked.r - 1 >= 0 && MAZE[bestPicked.r - 1][bestPicked.c] === 0) { oz = -CELL_SIZE * 0.508; rotY = Math.PI; }
-          else if (bestPicked.c + 1 < COLS && MAZE[bestPicked.r][bestPicked.c + 1] === 0) { ox = CELL_SIZE * 0.508; rotY = Math.PI / 2; }
-          else if (bestPicked.c - 1 >= 0 && MAZE[bestPicked.r][bestPicked.c - 1] === 0) { ox = -CELL_SIZE * 0.508; rotY = -Math.PI / 2; }
+          if (bestPicked.r + 1 < ROWS && MAZE[bestPicked.r + 1][bestPicked.c] === 0) { oz = wallSurfaceOffset; rotY = 0; }
+          else if (bestPicked.r - 1 >= 0 && MAZE[bestPicked.r - 1][bestPicked.c] === 0) { oz = -wallSurfaceOffset; rotY = Math.PI; }
+          else if (bestPicked.c + 1 < COLS && MAZE[bestPicked.r][bestPicked.c + 1] === 0) { ox = wallSurfaceOffset; rotY = Math.PI / 2; }
+          else if (bestPicked.c - 1 >= 0 && MAZE[bestPicked.r][bestPicked.c - 1] === 0) { ox = -wallSurfaceOffset; rotY = -Math.PI / 2; }
 
           slot.mesh.position.set(bestPicked.c * CELL_SIZE + ox, WALL_HEIGHT * 0.5, bestPicked.r * CELL_SIZE + oz);
           slot.mesh.rotation.y = rotY;
@@ -928,7 +968,7 @@ function animate(now) {
 
         // 水平距离判定：贴近整面墙任意位置即触发切出至 Level 1
         const horizDist = Math.hypot(camera.position.x - slot.mesh.position.x, camera.position.z - slot.mesh.position.z);
-        if (horizDist < 1.55) {
+        if (horizDist < 0.95) {
           triggerNoclipTransition(1);
           return;
         }
@@ -1120,9 +1160,9 @@ function animate(now) {
         const target = unblockedLights[k];
         if (target) {
           pl.position.set(target.node.x, WALL_HEIGHT * 0.52, target.node.z);
-          pl.distance = 9.0;
-          pl.decay = 1.85;
-          pl.intensity = target.brightness * 1.65;
+          pl.distance = 14.0;
+          pl.decay = 1.35;
+          pl.intensity = target.brightness * 2.05;
           pl.color.setHex(currentLevel === 0 ? 0xfff0b8 : 0xb8d4ff);
         } else {
           pl.intensity = 0;

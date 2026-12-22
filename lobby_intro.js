@@ -57,10 +57,19 @@
     #mp-friend-drawer {
       z-index: 9995 !important;
     }
+       #lobby-top-left-account {
+      position: fixed; top: 14px; left: 14px; background: rgba(22, 24, 16, 0.94); color: #ffd954;
+      border: 1.5px solid #8ca868; padding: 7px 14px; font-family: "Courier New", Courier, monospace;
+      font-size: 12.5px; font-weight: bold; border-radius: 4px; cursor: pointer; z-index: 92;
+      white-space: nowrap; min-width: 145px; text-align: left;
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.75); transition: all 0.15s;
+    }
+    #lobby-top-left-account:hover { border-color: #ffe885; background: rgba(38, 44, 28, 0.96); }
     #lobby-top-left-friend {
-      position: fixed; top: 56px; left: 14px; background: rgba(18, 22, 16, 0.92); color: #99ebff;
-      border: 1.5px solid #4d7c8a; padding: 8px 16px; font-family: "Courier New", Courier, monospace;
-      font-size: 13px; font-weight: bold; border-radius: 4px; cursor: pointer; z-index: 92;
+      position: fixed; top: 54px; left: 14px; background: rgba(18, 22, 16, 0.92); color: #99ebff;
+      border: 1.5px solid #4d7c8a; padding: 7px 14px; font-family: "Courier New", Courier, monospace;
+      font-size: 12.5px; font-weight: bold; border-radius: 4px; cursor: pointer; z-index: 92;
+      white-space: nowrap; min-width: 145px; text-align: left;
       box-shadow: 0 3px 12px rgba(0, 0, 0, 0.75); transition: all 0.15s;
     }
     #lobby-top-left-friend:hover { border-color: #ffe885; background: rgba(32, 42, 30, 0.96); }
@@ -192,6 +201,21 @@
   }
 
   function buildLobbyCornerButtons() {
+        let topAccBtn = document.getElementById('lobby-top-left-account');
+    if (!topAccBtn) {
+      topAccBtn = document.createElement('button');
+      topAccBtn.id = 'lobby-top-left-account';
+      topAccBtn.innerText = '🪪 账号';
+      topAccBtn.onclick = () => {
+        if (typeof window.showAccountCenterModal === 'function') {
+          window.showAccountCenterModal();
+        } else if (typeof showAuthModal === 'function') {
+          showAuthModal();
+        }
+      };
+      document.body.appendChild(topAccBtn);
+    }
+
     let topFriendBtn = document.getElementById('lobby-top-left-friend');
     if (!topFriendBtn) {
       topFriendBtn = document.createElement('button');
@@ -237,6 +261,7 @@
     const startScreen = document.getElementById('start-screen');
     const inLobby = startScreen && window.getComputedStyle(startScreen).display !== 'none' && !(typeof isPlaying !== 'undefined' && isPlaying);
     const fBtn = document.getElementById('lobby-top-left-friend');
+     const aBtn = document.getElementById('lobby-top-left-account');
     const eBtn = document.getElementById('lobby-bottom-left-enter');
 
     const savesPanel = document.getElementById('lobby-saves-panel');
@@ -264,6 +289,14 @@
     const oldS = document.getElementById('start-btn');
     if (oldF) oldF.style.display = 'none';
     if (oldS) oldS.style.display = 'none';
+
+     if (aBtn) {
+   aBtn.style.display = inLobby ? 'block' : 'none';
+   aBtn.innerText = (window.accountState && window.accountState.loggedIn)
+     ? `🪪 账号 (${window.accountState.username})`
+     : '🪪 账号 (未登录)';
+ }
+
 
     if (fBtn) {
       fBtn.style.display = inLobby ? 'block' : 'none';

@@ -278,7 +278,7 @@
 
       if (typeof showToast === 'function') showToast(`⏳ 已向房间 [${cleanCode}] 发送加入申请，等待房主同意...`);
 
-      const reqPeer = new Peer({ debug: 0 });
+     const reqPeer = new Peer(window.PEER_CONFIG || { debug: 0 });
       let handled = false;
       const cleanup = () => { try { reqPeer.destroy(); } catch (e) {} };
 
@@ -345,7 +345,7 @@
   function pullSaveByUserId(username, password) {
     return new Promise((resolve) => {
       if (typeof Peer === 'undefined') return resolve({ ok: false, msg: 'P2P组件未就绪，请稍候' });
-      const tempPeer = new Peer({ debug: 0 });
+     const tempPeer = new Peer(window.PEER_CONFIG || { debug: 0 });
       let settled = false;
       const done = (res) => {
         if (settled) return;
