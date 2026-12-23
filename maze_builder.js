@@ -10,10 +10,10 @@ const MAZE = Array.from({ length: ROWS }, () => Array(COLS).fill(1));
   // 生成宽敞的后室 Level 0 空间（基础连通 + 随机大开间 + 稀疏隔断墙 + 柱子与窥视缝）
 // 生成宽敞的后室 Level 0 空间（基础连通 + 随机大开间 + 稀疏隔断墙 + 柱子与窥视缝）
 function generateRandomLevel0Maze() {
-  if (typeof window.setMazeSeed === 'function' && window.mpState && window.mpState.mode === 'solo') {
+    if (typeof window.setMazeSeed === 'function' && !window.activeSaveSlotId && window.mpState && window.mpState.mode === 'solo') {
     window.setMazeSeed(Math.floor(100000 + Math.random() * 900000));
   }
-  const rand = (typeof window.seededRandom === 'function') ? window.seededRandom : Math.random;
+  const rand = typeof window.seededRandom === 'function' ? window.seededRandom : Math.random;
 
   for (let r = 0; r !== ROWS; r++) {
     for (let c = 0; c !== COLS; c++) {

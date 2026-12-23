@@ -245,15 +245,156 @@
       enterBtn = document.createElement('button');
       enterBtn.id = 'lobby-bottom-left-enter';
       enterBtn.innerText = '▶ 进入后室';
-      enterBtn.onclick = () => {
-        if (typeof window.showLobbyStep === 'function' && document.getElementById('lobby-saves-panel')) {
-          window.showLobbyStep('saves');
-        } else if (typeof startGame === 'function') {
-          startGame(0, false);
-        }
+        enterBtn.onclick = () => {
+        showEntryModeSelectModal();
       };
       document.body.appendChild(enterBtn);
     }
+  }
+
+  const WORKER_ROOMS_API = 'https://br3d-lin.' + 'rinkishin.workers.dev/rooms';
+  let isHosting3v3Public = false;
+
+  // 房主开启 3v3 公开房间后，每 5 秒上报一次人数心跳（未满 6 人时持续展示在列表）
+  setInterval(() => {
+    if (!isHosting3v3Public || !window.mpState || window.mpState.mode === 'solo' || !window.mpState.roomCode) return;
+    const count = (window.mpState.remotePlayers ? window.mpState.remotePlayers.size : 0) + 1;
+    fetch(WORKER_ROOMS_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: window.mpState.roomCode,
+        host: window.accountState?.username || '探索者',
+        count
+      })
+    }).catch(() => {});
+  }, 5000);
+
+  // 点击【▶ 进入后室】弹出的二选一模式窗口（正常探索 vs 3v3 对决）
+  function showEntryModeSelectModal() {
+    let modal = document.getElementById('lobby-mode-choice-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'lobby-mode-choice-modal';
+      modal.style.cssText = 'position:fixed; inset:0; background:rgba(6,8,6,0.88); z-index:9996; display:flex; align-items:center; justify-content:center; padding:16px; font-family:"Courier New",monospace;';
+      modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div style="background:#181b14; border:2px solid #d4be6a; border-radius:6px; padding:22px; width:100%; max-width:440px; color:#f0e6c8; box-shadow:0 12px 36px rgba(0,0,0,0.92);">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #3f4634; padding-bottom:8px; margin-bottom:16px;">
+          <strong style="color:#ffd954; font-size:15px; letter-spacing:1px;">🚪 选择切入模式</strong>
+          <button id="close-mode-choice" style="background:none; border:none; color:#aaa; font-size:16px; cursor:pointer;">✖</button>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <button id="choice-explore-btn" style="background:#22281c; border:1.5px solid #8ca868; border-radius:5px; padding:16px 12px; color:#e8f5d8; cursor:pointer; text-align:center; font-family:inherit;">
+            <div style="font-size:28px; margin-bottom:6px;">🧭</div>
+            <div style="font-size:14px; font-weight:bold; color:#ffe885;">正常探索</div>
+            <div style="font-size:11px; color:#9aa38c; margin-top:6px; line-height:1.4;">读取本地生存存档，单人或邀请好友合作求生</div>
+          </button>
+          <button id="choice-3v3-btn" style="background:#261a1a; border:1.5px solid #c95b5b; border-radius:5px; padding:16px 12px; color:#ffe6e6; cursor:pointer; text-align:center; font-family:inherit;">
+            <div style="font-size:28px; margin-bottom:6px;">⚔️</div>
+            <div style="font-size:14px; font-weight:bold; color:#ff8080;">3v3 阵营对决</div>
+            <div style="font-size:11px; color:#c49a9a; margin-top:6px; line-height:1.4;">浏览所有未满员对局房间或自己创建一局</div>
+          </button>
+        </div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+
+    modal.querySelector('#close-mode-choice').onclick = () => { modal.style.display = 'none'; };
+    modal.querySelector('#choice-explore-btn').onclick = () => {
+      modal.style.display = 'none';
+      if (typeof window.showLobbyStep === 'function' && document.getElementById('lobby-saves-panel')) {
+        window.showLobbyStep('saves');
+      } else if (typeof startGame === 'function') {
+        startGame(0, false);
+      }
+    };
+    modal.querySelector('#choice-3v3-btn').onclick = () => {
+      modal.style.display = 'none';
+      open3v3RoomBrowserModal();
+    };
+  }
+
+  // 3v3 公开房间浏览器弹窗（拉取所有未满员房间 + 一键创建新房间）
+  function open3v3RoomBrowserModal() {
+    let browser = document.getElementById('lobby-3v3-browser-modal');
+    if (!browser) {
+      browser = document.createElement('div');
+      browser.id = 'lobby-3v3-browser-modal';
+      browser.style.cssText = 'position:fixed; inset:0; background:rgba(6,8,6,0.9); z-index:9997; display:flex; align-items:center; justify-content:center; padding:16px; font-family:"Courier New",monospace;';
+      browser.onclick = (e) => { if (e.target === browser) browser.style.display = 'none'; };
+      document.body.appendChild(browser);
+    }
+
+    browser.innerHTML = `
+      <div style="background:#161812; border:2px solid #c95b5b; border-radius:6px; padding:20px; width:100%; max-width:480px; color:#f0e6c8; box-shadow:0 12px 36px rgba(0,0,0,0.92);">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #443333; padding-bottom:8px; margin-bottom:12px;">
+          <strong style="color:#ff8080; font-size:15px;">⚔️ 3v3 公开房间列表（未满员）</strong>
+          <div style="display:flex; gap:8px;">
+            <button id="refresh-3v3-rooms" style="background:#282c22; color:#ffd954; border:1px solid #8a7d3b; padding:3px 9px; border-radius:3px; font-size:12px; cursor:pointer;">🔄 刷新</button>
+            <button id="close-3v3-browser" style="background:none; border:none; color:#aaa; font-size:16px; cursor:pointer;">✖</button>
+          </div>
+        </div>
+        <div id="rooms-3v3-list-box" style="min-height:150px; max-height:280px; overflow-y:auto; margin-bottom:14px;">
+          <div style="text-align:center; color:#9e967a; padding:40px 0; font-size:13px;">正在搜索在玩且未满员的 3v3 房间...</div>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="host-3v3-room-btn" style="flex:1; background:#592222; color:#ffe6e6; border:1.5px solid #e06666; padding:11px; border-radius:4px; font-weight:bold; font-size:13.5px; cursor:pointer; font-family:inherit;">
+            ＋ 自己开一局 (创建 3v3 房间)
+          </button>
+        </div>
+      </div>
+    `;
+    browser.style.display = 'flex';
+
+    const listBox = browser.querySelector('#rooms-3v3-list-box');
+    const loadRooms = async () => {
+      listBox.innerHTML = '<div style="text-align:center; color:#9e967a; padding:40px 0; font-size:13px;">正在刷新房间列表...</div>';
+      try {
+        const res = await fetch(WORKER_ROOMS_API);
+        const rooms = await res.json();
+        if (!Array.isArray(rooms) || rooms.length === 0) {
+          listBox.innerHTML = '<div style="text-align:center; color:#9e967a; padding:40px 12px; font-size:12.5px; border:1px dashed #4a3a3a; border-radius:4px;">当前暂无公开的未满员 3v3 房间，点击下方自己开一局吧！</div>';
+          return;
+        }
+        listBox.innerHTML = rooms.map(r => `
+          <div style="display:flex; justify-content:space-between; align-items:center; background:#1f1a1a; border:1px solid #593838; padding:10px 12px; border-radius:4px; margin-bottom:8px;">
+            <div>
+              <div style="color:#ffe885; font-weight:bold; font-size:13.5px;">房主：${r.host} <span style="color:#aaa; font-size:11px;">[#${r.code}]</span></div>
+              <div style="color:#9ce673; font-size:12px; margin-top:3px;">当前人数：${r.count} / ${r.max || 6} 人（等待加入）</div>
+            </div>
+            <button class="join-3v3-item-btn" data-code="${r.code}" style="background:#2b593c; color:#d8ffe6; border:1px solid #66cc88; padding:6px 14px; border-radius:4px; font-weight:bold; cursor:pointer; font-size:12px;">加入对局</button>
+          </div>
+        `).join('');
+
+        listBox.querySelectorAll('.join-3v3-item-btn').forEach(btn => {
+          btn.onclick = () => {
+            browser.style.display = 'none';
+            if (typeof window.joinMultiplayerRoom === 'function') window.joinMultiplayerRoom(btn.dataset.code);
+          };
+        });
+      } catch (e) {
+        listBox.innerHTML = '<div style="text-align:center; color:#ff8888; padding:36px 12px; font-size:12px;">⚠️ 无法连接房间大厅（若在学校请确认校园网未拦截 workers.dev）</div>';
+      }
+    };
+
+    browser.querySelector('#close-3v3-browser').onclick = () => { browser.style.display = 'none'; };
+    browser.querySelector('#refresh-3v3-rooms').onclick = loadRooms;
+    browser.querySelector('#host-3v3-room-btn').onclick = () => {
+      browser.style.display = 'none';
+      isHosting3v3Public = true;
+      window.activeSaveSlotId = null;
+      if (typeof startGame === 'function') startGame(1, false);
+      if (typeof window.hostMultiplayerRoom === 'function') window.hostMultiplayerRoom();
+      if (window.Backrooms3v3 && typeof window.Backrooms3v3.openLobby === 'function') {
+        setTimeout(() => window.Backrooms3v3.openLobby(), 400);
+      }
+    };
+
+    loadRooms();
   }
 
   setInterval(() => {

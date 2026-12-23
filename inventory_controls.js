@@ -141,7 +141,16 @@ window.addEventListener('keydown', e => {
   if (e.code === 'Digit4') selectAllBarSlot('pocket', 1);
   if (e.code === 'Digit5') selectAllBarSlot('pocket', 2);
   if (e.code === 'Digit6') selectAllBarSlot('pocket', 3);
-  if (e.code === 'KeyB' && isPlaying) toggleInventory();
+   if (e.code === 'KeyB' && isPlaying) toggleInventory();
+  if (e.code === 'KeyG' && isPlaying && typeof window.dropCurrentOrSelectedItem === 'function') {
+    window.dropCurrentOrSelectedItem();
+  }
+    if (e.code === 'Space' && isPlaying && typeof window.triggerPlayerJump === 'function') {
+    window.triggerPlayerJump();
+  }
+  if (e.code === 'KeyC' && isPlaying && typeof window.triggerPlayerCrouchOrSlide === 'function') {
+    window.triggerPlayerCrouchOrSlide();
+  }
 });
 
 
@@ -539,7 +548,18 @@ function syncAllGearUI() {
   if (typeof updateMobileActionBtn === 'function') {
     updateMobileActionBtn();
   }
+    // 4. 实时同步移动端右下角功能按钮
+  if (typeof updateMobileActionBtn === 'function') {
+    updateMobileActionBtn();
+  }
+
+  // 5. 物品变动瞬间立刻保存到账号档案与当前存档槽位
+  if (typeof isPlaying !== 'undefined' && isPlaying) {
+    if (typeof window.savePersonalData === 'function') window.savePersonalData();
+    if (typeof window.saveCurrentSlotPositionAndState === 'function') window.saveCurrentSlotPositionAndState();
+  }
 }
+
 const syncHotbarAndPocketsUI = syncAllGearUI;
 
 function selectAllBarSlot(type, idx) {
@@ -572,12 +592,60 @@ function renderInventoryUI() {
   const bagGrid = document.getElementById('bag-grid');
   const capLabel = document.getElementById('bag-capacity-label');
 
+  // 1. 在背包左侧栏自动注入【左手 / 右手】装备格子与【丢弃】按钮
+  const leftCol = document.querySelector('#inventory-overlay .inv-left-col');
+  if (leftCol) {
+    let handsBox = document.getElementById('inv-hands-section');
+    if (!handsBox) {
+      handsBox = document.createElement('div');
+      handsBox.id = 'inv-hands-section';
+      handsBox.style.cssText = 'margin-top:12px; padding-top:10px; border-top:1px solid rgba(210,190,120,0.28);';
+      const closeBtn = leftCol.querySelector('.inv-close-btn');
+      if (closeBtn) leftCol.insertBefore(handsBox, closeBtn);
+      else leftCol.appendChild(handsBox);
+    }
+
+    const isHandSel = (idx) => selectedMoveSlot && selectedMoveSlot.zone === 'hands' && selectedMoveSlot.index === idx;
+    handsBox.innerHTML = `
+      <div style="font-size:12px; font-weight:bold; color:#f2e5b8; margin-bottom:6px;">🖐️ 双手栏位</div>
+      <div style="display:flex; gap:6px; margin-bottom:8px;">
+        ${[0, 1].map(idx => {
+          const it = playerGear.hands[idx];
+          const selStyle = isHandSel(idx) ? 'outline:2px dashed #ffe866; outline-offset:-3px; background:rgba(255,232,102,0.22);' : '';
+          return `<div class="tactical-cell inv-hand-cell" data-hand-idx="${idx}" title="${it ? it.name : (idx === 0 ? '左手(空)' : '右手(空)')}" style="${selStyle}">
+            <span style="position:absolute; top:2px; left:4px; font-size:9px; color:#d4be6a;">${idx === 0 ? '左' : '右'}</span>
+            <span>${it ? it.icon : ''}</span>
+          </div>`;
+        }).join('')}
+      </div>
+      <button id="inv-drop-btn" style="width:100%; background:rgba(95,28,28,0.85); color:#ffcccc; border:1px solid #a84242; padding:5px 8px; border-radius:4px; font-family:inherit; font-size:11.5px; font-weight:bold; cursor:pointer;">
+        🗑️ 丢弃选中/手持 (G)
+      </button>
+    `;
+
+    handsBox.querySelectorAll('.inv-hand-cell').forEach(cell => {
+      cell.onclick = (e) => {
+        e.stopPropagation();
+        const idx = Number(cell.dataset.handIdx);
+        activeHandIndex = idx;
+        handleGearSlotClick('hands', idx);
+      };
+    });
+    const dropBtn = handsBox.querySelector('#inv-drop-btn');
+    if (dropBtn) {
+      dropBtn.onclick = (e) => {
+        e.stopPropagation();
+        window.dropCurrentOrSelectedItem();
+      };
+    }
+  }
+
+  // 2. 刷新背包主网格
   if (!equippedBackpack) {
     noBagBox.style.display = 'flex';
     bagGrid.style.display = 'none';
     capLabel.innerText = '0 / 0';
   } else {
-    // 确保背包数组长度与背包容量一致
     while (playerGear.bag.length < equippedBackpack.slots) playerGear.bag.push(null);
 
     noBagBox.style.display = 'none';
@@ -607,6 +675,57 @@ function renderInventoryUI() {
     }
   }
 }
+
+// 按 G 键或点击按钮丢弃物品，并在玩家脚前真实生成可重新拾取的 3D 掉落物
+window.dropCurrentOrSelectedItem = function () {
+  if (!isPlaying) return;
+  let zone = 'hands';
+  let index = activeHandIndex;
+
+  if (selectedMoveSlot && playerGear[selectedMoveSlot.zone]?.[selectedMoveSlot.index]) {
+    zone = selectedMoveSlot.zone;
+    index = selectedMoveSlot.index;
+  }
+
+  const item = playerGear[zone]?.[index];
+  if (!item) {
+    showToast('当前没有可丢弃的物品！');
+    return;
+  }
+
+  playerGear[zone][index] = null;
+  selectedMoveSlot = null;
+
+  // 若丢弃了手电筒且双手已无手电，自动关闭光束
+  if (typeof flashlightOn !== 'undefined' && flashlightOn && !hasFlashlightItem()) {
+    flashlightOn = false;
+    flashlight.intensity = 0;
+    const lightEl = document.getElementById('light-state');
+    if (lightEl) lightEl.innerText = '关闭';
+  }
+
+  // 在玩家正前方脚下生成 3D 掉落物，支持按 E 重新拾取
+  if (typeof scene !== 'undefined' && typeof camera !== 'undefined' && typeof worldPickups !== 'undefined') {
+    const dropX = camera.position.x - Math.sin(yaw) * 0.85;
+    const dropZ = camera.position.z - Math.cos(yaw) * 0.85;
+    let mesh = null;
+    if (window.PropModels && typeof window.PropModels.createDropItemModel === 'function') {
+      mesh = window.PropModels.createDropItemModel(item.id);
+    } else {
+      mesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, 0.14, 0.22),
+        new THREE.MeshStandardMaterial({ color: 0xd4be6a, roughness: 0.5 })
+      );
+    }
+    mesh.position.set(dropX, 0.16, dropZ);
+    scene.add(mesh);
+    worldPickups.push({ itemId: item.id, label: `${item.name} (${item.size}格)`, mesh, picked: false });
+  }
+
+  if (typeof playBeep === 'function') playBeep(280, 0.08, 0.12);
+  syncAllGearUI();
+  if (typeof window.savePersonalData === 'function') window.savePersonalData();
+};
 
 window.toggleInventory = function(forceState) {
   if (!isPlaying) return;

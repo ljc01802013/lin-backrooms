@@ -33,7 +33,11 @@
   const LAST_ACCOUNT_KEY  = 'br3d_last_logged_user_v1';
   const GUEST_SAVE_KEY    = 'br3d_guest_save_v1';
   const MAX_ROOM_PLAYERS  = Infinity;
-   const PEER_CONFIG = window.PEER_CONFIG = {
+  const PEER_CONFIG = window.PEER_CONFIG = {
+    host: 'br3d-lin.' + 'rinkishin.workers.dev',
+    port: 443,
+    path: '/',
+    secure: true,
     debug: 0,
     config: {
       iceServers: [
@@ -59,6 +63,7 @@
       iceTransportPolicy: 'all'
     }
   };
+
 
   const defaultGuestName = '游客_' + String(Math.floor(1000 + Math.random() * 9000));
 
@@ -294,10 +299,14 @@
         if (!msg || !msg.type) return;
 
         // 1. 收到别人发来的好友申请 -> 放入待处理列表，必须本人同意后才成为好友
+               // 1. 收到别人发来的好友申请 -> 若本地残留旧好友关系则先清理，再放入待处理列表
         if (msg.type === 'FRIEND_REQUEST' && msg.fromUser) {
           const fromId = sanitizeUserId(msg.fromUser);
           if (!fromId || fromId === window.accountState.username) return;
-          if (window.accountState.friends.includes(fromId)) return;
+          if (window.accountState.friends.includes(fromId)) {
+            window.accountState.friends = window.accountState.friends.filter(id => id !== fromId);
+            window.accountState.friendOnlineMap.delete(fromId);
+          }
 
           if (!window.accountState.pendingRequests.includes(fromId)) {
             window.accountState.pendingRequests.push(fromId);
@@ -309,6 +318,19 @@
             }
           }
         }
+
+        // 3. 对方单方面删除了我 -> 同步从我的好友列表移除
+        if (msg.type === 'FRIEND_REMOVE' && msg.fromUser) {
+          const remId = sanitizeUserId(msg.fromUser);
+          if (remId && window.accountState.friends.includes(remId)) {
+            window.accountState.friends = window.accountState.friends.filter(id => id !== remId);
+            window.accountState.friendOnlineMap.delete(remId);
+            window.savePersonalData();
+            updateStartMenuFriendBtn();
+            renderFriendListUI();
+          }
+        }
+
 
         // 2. 对方同意了我的好友申请 -> 正式将对方写入好友列表
         if (msg.type === 'FRIEND_ACCEPT' && msg.fromUser) {
@@ -332,15 +354,24 @@
         setTimeout(() => { if (!pPeer.destroyed) pPeer.reconnect(); }, 2000);
       }
     });
-        pPeer.on('error', err => {
+           pPeer.on('error', err => {
       if (err.type === 'unavailable-id') {
-        // 刚刷新网页旧信标尚未超时释放时，等待 3.5 秒后自动重新抢注在线状态
         try { pPeer.destroy(); } catch (e) {}
         setTimeout(() => {
-          if (window.accountState.loggedIn && window.accountState.username) {
-            initPresenceBeacon();
-          }
+          if (window.accountState.loggedIn && window.accountState.username) initPresenceBeacon();
         }, 3500);
+        return;
+      }
+      // 如果当前处于日本校园网（i-FILTER 屏蔽了 workers.dev），自动剔除自定义 host 切回默认公共信令节点
+      if (window.PEER_CONFIG && window.PEER_CONFIG.host) {
+        delete window.PEER_CONFIG.host;
+        delete window.PEER_CONFIG.port;
+        delete window.PEER_CONFIG.path;
+        delete window.PEER_CONFIG.secure;
+        try { pPeer.destroy(); } catch (e) {}
+        setTimeout(() => {
+          if (window.accountState.loggedIn && window.accountState.username) initPresenceBeacon();
+        }, 400);
       }
     });
   }
@@ -366,7 +397,7 @@
     }
 
     const pPeer = window.mpState.presencePeer;
-       if (!pPeer || pPeer.destroyed || pPeer.disconnected) {
+     if (!pPeer || pPeer.destroyed || pPeer.disconnected || !pPeer.open) {
       if (callback) callback(false, '信令服务器重连中，请稍等2秒再试！');
       return;
     }
@@ -383,7 +414,7 @@
         try { conn.close(); } catch (e) {}
         if (callback) callback(false, `⚠️ 未能联系到 [${targetId}]（对方可能不在线或 ID 不存在）`);
       }
-    }, 3000);
+    }, 8000);
 
     conn.on('open', () => {
       if (settled) return;
@@ -437,13 +468,24 @@
     renderFriendListUI();
   };
 
-  window.removeFriendById = function (targetId) {
+    window.removeFriendById = function (targetId) {
     window.accountState.friends = window.accountState.friends.filter(id => id !== targetId);
     window.accountState.friendOnlineMap.delete(targetId);
     window.savePersonalData();
     updateStartMenuFriendBtn();
     renderFriendListUI();
+
+    // 同步通知对方解除好友关系
+    const pPeer = window.mpState.presencePeer;
+    if (pPeer && !pPeer.destroyed && pPeer.open) {
+      const conn = pPeer.connect(toPresencePeerId(targetId), { reliable: true });
+      conn.on('open', () => {
+        conn.send({ type: 'FRIEND_REMOVE', fromUser: window.accountState.username });
+        setTimeout(() => { try { conn.close(); } catch (e) {} }, 400);
+      });
+    }
   };
+
 
   function probeUserPresence(targetUsername, done) {
     const pPeer = window.mpState.presencePeer;
@@ -464,7 +506,7 @@
         try { conn.close(); } catch (e) {}
         done(false, '');
       }
-    }, 2500);
+    }, 8000);
 
     conn.on('data', msg => {
       if (!settled && msg && msg.type === 'PRESENCE_PONG') {
@@ -1325,27 +1367,15 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     };
   }
 
-  function showWipeOverlay(isSolo) {
+   function showWipeOverlay(isSolo) {
     if (window.mpState.wipeModalShown) return;
     window.mpState.wipeModalShown = true;
     if (document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) {} }
 
-    let overlay = document.getElementById('mp-wipe-overlay');
-    if (!overlay) {
-      overlay = document.createElement('div');
-      overlay.id = 'mp-wipe-overlay';
-      overlay.style.cssText = 'position:fixed; inset:0; background:rgba(8,4,4,0.92); z-index:9999; display:flex; flex-direction:column; align-items:center; justify-content:center; color:#f0e6c8; text-align:center; padding:20px;';
-      document.body.appendChild(overlay);
+    const isHardcore = !!(window.worldRules && window.worldRules.hardcoreMode);
+    if (typeof endGame === 'function') {
+      endGame(false, isHardcore);
     }
-
-    overlay.innerHTML = `
-      <h2 style="color:#ff5555; letter-spacing:2px; margin-bottom:10px;">${isSolo ? '意识陷入黑暗' : '全队已丧失行动能力'}</h2>
-      <p style="color:#b8b094; font-size:14px; max-width:420px; line-height:1.6;">
-        探索行动失败，你的随身基础档案已保存。点击下方重新部署进入新的层域。
-      </p>
-      <button onclick="location.reload()" style="margin-top:18px; padding:12px 28px; font-size:15px; font-weight:bold; background:#c8be78; color:#111; border:none; border-radius:4px; cursor:pointer;">🔄 重新部署</button>
-    `;
-    overlay.style.display = 'flex';
   }
 
       // 编码/解码跨设备账号码（支持中文昵称与完整进度）
@@ -1451,32 +1481,42 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     }
 
     // 导出账号码
+       // 导出账号码（同步打包多槽位存档目录与精确坐标快照）
     modal.querySelector('#acc-export-btn').onclick = () => {
       if (!window.accountState.loggedIn) {
         msgEl.style.color = '#ff7777';
         msgEl.innerText = '⚠️ 游客模式无法导出账号码，请先点击上方【登录 / 注册】！';
         return;
       }
+      if (typeof window.saveCurrentSlotPositionAndState === 'function') window.saveCurrentSlotPositionAndState();
       window.savePersonalData();
       const db = getAccountsDB();
       const rec = db[window.accountState.username];
       if (!rec) return;
 
+      const slotStates = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('br3d_slot_state_v1_')) {
+          slotStates[k] = localStorage.getItem(k);
+        }
+      }
+
       const codeStr = encodeAccountCode({
-        v: 1,
+        v: 2,
         username: window.accountState.username,
-        record: rec
+        record: rec,
+        lobbySlots: localStorage.getItem('br3d_lobby_save_slots_v1') || '[]',
+        slotStates
       });
       codeArea.value = codeStr;
       codeArea.select();
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(codeStr).catch(() => {});
-      }
+      if (navigator.clipboard) navigator.clipboard.writeText(codeStr).catch(() => {});
       msgEl.style.color = '#9ce673';
-      msgEl.innerText = `✅ 已生成并复制 [${window.accountState.username}] 的账号码！请妥善保存。`;
+      msgEl.innerText = `✅ 已生成并复制 [${window.accountState.username}] 的完整账号与位置存档码！`;
     };
 
-    // 导入账号码
+    // 导入账号码（恢复账号、背包与所有存档精确坐标）
     modal.querySelector('#acc-import-btn').onclick = () => {
       try {
         const parsed = decodeAccountCode(codeArea.value);
@@ -1487,11 +1527,22 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
         db[parsed.username] = parsed.record;
         saveAccountsDB(db);
 
+        if (parsed.lobbySlots) {
+          localStorage.setItem('br3d_lobby_save_slots_v1', parsed.lobbySlots);
+        }
+        if (parsed.slotStates && typeof parsed.slotStates === 'object') {
+          for (const [k, v] of Object.entries(parsed.slotStates)) {
+            if (k.startsWith('br3d_slot_state_v1_') && typeof v === 'string') {
+              localStorage.setItem(k, v);
+            }
+          }
+        }
+
         const res = window.loginOrRegisterAccount(parsed.username, parsed.record.password, false);
         if (res.ok) {
           msgEl.style.color = '#9ce673';
-          msgEl.innerText = `🎉 导入成功！已自动登录账号 [${parsed.username}] 并恢复全部进度！`;
-          if (typeof showToast === 'function') showToast(`🎉 账号 [${parsed.username}] 导入并恢复成功！`);
+          msgEl.innerText = `🎉 导入成功！已恢复账号 [${parsed.username}] 与所有位置存档！`;
+          if (typeof showToast === 'function') showToast(`🎉 账号 [${parsed.username}] 及所有存档位置已恢复！`);
           setTimeout(() => { modal.style.display = 'none'; }, 1000);
         } else {
           msgEl.style.color = '#ff7777';

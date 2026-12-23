@@ -1,10 +1,10 @@
 /* =====================================================================
-   【模块八：幻觉系统、出口门、马尼拉安全屋与“细菌”实体 AI 建模】
+   【模块八：幻觉系统、出口门、马尼拉安全屋与全实体管理中心 (entities_props.js)】
    ===================================================================== */
-// 1. 3D 立体幻觉假门（外观与马尼拉木门完全一致：深棕木门框 + 实木门板 + 黄铜圆把手）
-const fakeFrameMat = new THREE.MeshLambertMaterial({ color: 0x4a3b28 });    // 深棕木质门框色
-const fakeGrayDoorMat = new THREE.MeshLambertMaterial({ color: 0x5c3a21 }); // 马尼拉同款深棕木门板色
-const fakeHandleMat = new THREE.MeshLambertMaterial({ color: 0xd4af37 });   // 黄铜圆把手色
+// 1. 3D 立体幻觉假门
+const fakeFrameMat = new THREE.MeshLambertMaterial({ color: 0x4a3b28 });
+const fakeGrayDoorMat = new THREE.MeshLambertMaterial({ color: 0x5c3a21 });
+const fakeHandleMat = new THREE.MeshLambertMaterial({ color: 0xd4af37 });
 const fakeSignMat = new THREE.MeshBasicMaterial({ color: 0xff2222 });
 
 const fakeDoorGroup = new THREE.Group();
@@ -15,7 +15,6 @@ fakeFrameRight.position.set(0.68, 1.225, 0);
 const fakeFrameTop = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.12, 0.22), fakeFrameMat);
 fakeFrameTop.position.set(0, 2.40, 0);
 
-// 保留变量名防报错，但设不可见（马尼拉木门顶部没有出口红牌）
 const fakeSignBox = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), fakeFrameMat);
 fakeSignBox.visible = false;
 const fakeSignFace = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.1), fakeSignMat);
@@ -32,7 +31,6 @@ fakeKnob2.position.z = -0.08;
 fakeDoorGroup.add(fakeFrameLeft, fakeFrameRight, fakeFrameTop, fakeSignBox, fakeSignFace, fakeDoorLeaf, fakeKnob1, fakeKnob2);
 fakeDoorGroup.visible = false;
 scene.add(fakeDoorGroup);
-
 
 // 2. 马尼拉安全屋专属 3D 可开关木门
 function createWoodDoorTexture() {
@@ -56,14 +54,13 @@ const manilaWoodMat = new THREE.MeshLambertMaterial({ map: createWoodDoorTexture
 const brassHandleMat = new THREE.MeshLambertMaterial({ color: 0xd4af37 });
 const MANILA_C = 20;
 const MANILA_R = 20;
-// 创建马尼拉安全屋东西南北 4 扇独立可开关木门
 const manilaDoors = [];
 const halfRoom = CELL_SIZE * 1.48;
 const mDoorConfigs = [
-  { x: MANILA_C * CELL_SIZE - halfRoom, z: MANILA_R * CELL_SIZE, rotY: Math.PI / 2 },  // 西门
-  { x: MANILA_C * CELL_SIZE + halfRoom, z: MANILA_R * CELL_SIZE, rotY: -Math.PI / 2 }, // 东门
-  { x: MANILA_C * CELL_SIZE, z: MANILA_R * CELL_SIZE - halfRoom, rotY: 0 },            // 北门
-  { x: MANILA_C * CELL_SIZE, z: MANILA_R * CELL_SIZE + halfRoom, rotY: Math.PI }       // 南门
+  { x: MANILA_C * CELL_SIZE - halfRoom, z: MANILA_R * CELL_SIZE, rotY: Math.PI / 2 },
+  { x: MANILA_C * CELL_SIZE + halfRoom, z: MANILA_R * CELL_SIZE, rotY: -Math.PI / 2 },
+  { x: MANILA_C * CELL_SIZE, z: MANILA_R * CELL_SIZE - halfRoom, rotY: 0 },
+  { x: MANILA_C * CELL_SIZE, z: MANILA_R * CELL_SIZE + halfRoom, rotY: Math.PI }
 ];
 
 mDoorConfigs.forEach(cfg => {
@@ -107,13 +104,12 @@ function updateSanityUI() {
     const clamped = Math.max(0, Math.min(100, pct));
     el.style.strokeDashoffset = (100 - clamped).toFixed(1);
   };
-
   setArc('arc-san', sanity);
   setArc('arc-thirst', thirst);
   setArc('arc-hunger', hunger);
 
   const assim = window.entityAssimilation;
-  if (!assim) return; // 加载初期尚未初始化同化状态时直接安全返回
+  if (!assim) return;
 
   const digestBox = document.getElementById('digest-gauge-box');
   const arcDigest = document.getElementById('arc-digest');
@@ -124,7 +120,6 @@ function updateSanityUI() {
     const hasEntity = !!assim.activeSlotId || assim.digestedEntities.length > 0;
     digestBox.classList.toggle('active-entity', hasEntity);
     digestBox.classList.toggle('half-entity-pulse', assim.isHalfEntity);
-
     setArc('arc-digest', assim.digestProgress);
 
     if (assim.isHalfEntity) {
@@ -145,16 +140,18 @@ function updateSanityUI() {
     btnTrans.classList.toggle('transformed', assim.isTransformed);
   }
 }
-
 function reduceSanity(amount, reasonText) {
   if (!isPlaying) return;
   sanity = Math.max(0, sanity - amount);
   updateSanityUI();
-  if (sanity <= 0 && typeof triggerSanityExhaustion === 'function') {
-    triggerSanityExhaustion();
+  if (sanity <= 0) {
+    if (window.mpState && window.mpState.mode !== 'solo' && typeof window.enterDownedState === 'function') {
+      window.enterDownedState();
+    } else if (typeof endGame === 'function') {
+      endGame(false);
+    }
   }
 }
-
 
 
 function playHallucinationWhisper() {
@@ -210,7 +207,6 @@ function playHallucinationWhisper() {
     }
   } catch (e) {}
 }
-
 function triggerRandomHallucination() {
   if (currentLevel !== 0) return;
   const roll = Math.random();
@@ -316,12 +312,9 @@ scene.add(exitGlow);
 
 let doorOpenAngle = 0;
 let exitDoorOpened = false;
-
-// 5. 马尼拉安全屋与 M.E.G. 生存档案（1:1 还原维基平面图：条纹木地板 + 偏左下红木圆桌 + 两把扶正椅子）
-
+// 5. 马尼拉安全屋与 M.E.G. 生存档案
 const manilaGroup = new THREE.Group();
 
-// 1) 生成维基原图同款横向拼接实木地板纹理
 function createManilaWoodFloorTex() {
   const c = document.createElement('canvas');
   c.width = 512; c.height = 512;
@@ -348,78 +341,38 @@ function createManilaWoodFloorTex() {
   return tex;
 }
 
-const manilaWallMat = new THREE.MeshLambertMaterial({
-  color: 0xc7b999,
-  emissive: 0x1c1810,
-  emissiveIntensity: 0.15
-});
-
-// 辅助函数：生成正中央带门洞的墙壁（西、东、北、南 4 面通用）
-const doorW = 1.35;
-const doorH = 2.35;
-const jambW = (CELL_SIZE - doorW) / 2;
-
+const manilaWallMat = new THREE.MeshLambertMaterial({ color: 0xc7b999, emissive: 0x1c1810, emissiveIntensity: 0.15 });
+const doorW = 1.35, doorH = 2.35, jambW = (CELL_SIZE - doorW) / 2;
 const frameTrimMat = new THREE.MeshLambertMaterial({ color: 0x4a3b28 });
 
 function createWallWithDoorway(cx, cz, isHorizontal) {
   const g = new THREE.Group();
-  const wingGeo = isHorizontal
-    ? new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, 0.16)
-    : new THREE.BoxGeometry(0.16, WALL_HEIGHT, CELL_SIZE);
-  const w1 = new THREE.Mesh(wingGeo, manilaWallMat);
-  const w2 = new THREE.Mesh(wingGeo, manilaWallMat);
-  if (isHorizontal) {
-    w1.position.set(cx - CELL_SIZE, WALL_HEIGHT / 2, cz);
-    w2.position.set(cx + CELL_SIZE, WALL_HEIGHT / 2, cz);
-  } else {
-    w1.position.set(cx, WALL_HEIGHT / 2, cz - CELL_SIZE);
-    w2.position.set(cx, WALL_HEIGHT / 2, cz + CELL_SIZE);
-  }
+  const wingGeo = isHorizontal ? new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, 0.16) : new THREE.BoxGeometry(0.16, WALL_HEIGHT, CELL_SIZE);
+  const w1 = new THREE.Mesh(wingGeo, manilaWallMat), w2 = new THREE.Mesh(wingGeo, manilaWallMat);
+  if (isHorizontal) { w1.position.set(cx - CELL_SIZE, WALL_HEIGHT / 2, cz); w2.position.set(cx + CELL_SIZE, WALL_HEIGHT / 2, cz); }
+  else { w1.position.set(cx, WALL_HEIGHT / 2, cz - CELL_SIZE); w2.position.set(cx, WALL_HEIGHT / 2, cz + CELL_SIZE); }
 
-  const lintelGeo = isHorizontal
-    ? new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT - doorH, 0.24)
-    : new THREE.BoxGeometry(0.24, WALL_HEIGHT - doorH, CELL_SIZE);
+  const lintelGeo = isHorizontal ? new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT - doorH, 0.24) : new THREE.BoxGeometry(0.24, WALL_HEIGHT - doorH, CELL_SIZE);
   const topLintel = new THREE.Mesh(lintelGeo, manilaWallMat);
   topLintel.position.set(cx, doorH + (WALL_HEIGHT - doorH) / 2, cz);
 
-  const jambGeo = isHorizontal
-    ? new THREE.BoxGeometry(jambW, doorH, 0.24)
-    : new THREE.BoxGeometry(0.24, doorH, jambW);
-  const j1 = new THREE.Mesh(jambGeo, manilaWallMat);
-  const j2 = new THREE.Mesh(jambGeo, manilaWallMat);
+  const jambGeo = isHorizontal ? new THREE.BoxGeometry(jambW, doorH, 0.24) : new THREE.BoxGeometry(0.24, doorH, jambW);
+  const j1 = new THREE.Mesh(jambGeo, manilaWallMat), j2 = new THREE.Mesh(jambGeo, manilaWallMat);
   const offset = doorW / 2 + jambW / 2;
-  if (isHorizontal) {
-    j1.position.set(cx - offset, doorH / 2, cz);
-    j2.position.set(cx + offset, doorH / 2, cz);
-  } else {
-    j1.position.set(cx, doorH / 2, cz - offset);
-    j2.position.set(cx, doorH / 2, cz + offset);
-  }
+  if (isHorizontal) { j1.position.set(cx - offset, doorH / 2, cz); j2.position.set(cx + offset, doorH / 2, cz); }
+  else { j1.position.set(cx, doorH / 2, cz - offset); j2.position.set(cx, doorH / 2, cz + offset); }
 
-  // 深色木质立体门框（上门框 + 左右门框套）
-  const topTrimGeo = isHorizontal
-    ? new THREE.BoxGeometry(doorW + 0.18, 0.09, 0.30)
-    : new THREE.BoxGeometry(0.30, 0.09, doorW + 0.18);
-  const topTrim = new THREE.Mesh(topTrimGeo, frameTrimMat);
+  const topTrim = new THREE.Mesh(isHorizontal ? new THREE.BoxGeometry(doorW + 0.18, 0.09, 0.30) : new THREE.BoxGeometry(0.30, 0.09, doorW + 0.18), frameTrimMat);
   topTrim.position.set(cx, doorH, cz);
 
-  const sideTrimGeo = isHorizontal
-    ? new THREE.BoxGeometry(0.09, doorH, 0.30)
-    : new THREE.BoxGeometry(0.30, doorH, 0.09);
-  const leftTrim = new THREE.Mesh(sideTrimGeo, frameTrimMat);
-  const rightTrim = new THREE.Mesh(sideTrimGeo, frameTrimMat);
-  if (isHorizontal) {
-    leftTrim.position.set(cx - doorW / 2, doorH / 2, cz);
-    rightTrim.position.set(cx + doorW / 2, doorH / 2, cz);
-  } else {
-    leftTrim.position.set(cx, doorH / 2, cz - doorW / 2);
-    rightTrim.position.set(cx, doorH / 2, cz + doorW / 2);
-  }
+  const sideTrimGeo = isHorizontal ? new THREE.BoxGeometry(0.09, doorH, 0.30) : new THREE.BoxGeometry(0.30, doorH, 0.09);
+  const leftTrim = new THREE.Mesh(sideTrimGeo, frameTrimMat), rightTrim = new THREE.Mesh(sideTrimGeo, frameTrimMat);
+  if (isHorizontal) { leftTrim.position.set(cx - doorW / 2, doorH / 2, cz); rightTrim.position.set(cx + doorW / 2, doorH / 2, cz); }
+  else { leftTrim.position.set(cx, doorH / 2, cz - doorW / 2); rightTrim.position.set(cx, doorH / 2, cz + doorW / 2); }
 
   g.add(w1, w2, topLintel, j1, j2, topTrim, leftTrim, rightTrim);
   return g;
 }
-
 
 const roomHalf = CELL_SIZE * 1.48;
 const wallWest  = createWallWithDoorway(MANILA_C * CELL_SIZE - roomHalf, MANILA_R * CELL_SIZE, false);
@@ -427,51 +380,29 @@ const wallEast  = createWallWithDoorway(MANILA_C * CELL_SIZE + roomHalf, MANILA_
 const wallNorth = createWallWithDoorway(MANILA_C * CELL_SIZE, MANILA_R * CELL_SIZE - roomHalf, true);
 const wallSouth = createWallWithDoorway(MANILA_C * CELL_SIZE, MANILA_R * CELL_SIZE + roomHalf, true);
 
-// 实木地板与天花板
-const manilaFloorMat = new THREE.MeshLambertMaterial({ map: createManilaWoodFloorTex() });
-const manilaFloor = new THREE.Mesh(new THREE.PlaneGeometry(CELL_SIZE * 3, CELL_SIZE * 3), manilaFloorMat);
+const manilaFloor = new THREE.Mesh(new THREE.PlaneGeometry(CELL_SIZE * 3, CELL_SIZE * 3), new THREE.MeshLambertMaterial({ map: createManilaWoodFloorTex() }));
 manilaFloor.rotation.x = -Math.PI / 2;
 manilaFloor.position.set(MANILA_C * CELL_SIZE, 0.015, MANILA_R * CELL_SIZE);
 
-const manilaCeilMat = new THREE.MeshLambertMaterial({
-  color: 0xe6dcc5,
-  emissive: 0x6b6048,
-  emissiveIntensity: 0.45
-});
-const manilaCeil = new THREE.Mesh(new THREE.PlaneGeometry(CELL_SIZE * 3, CELL_SIZE * 3), manilaCeilMat);
+const manilaCeil = new THREE.Mesh(new THREE.PlaneGeometry(CELL_SIZE * 3, CELL_SIZE * 3), new THREE.MeshLambertMaterial({ color: 0xe6dcc5, emissive: 0x6b6048, emissiveIntensity: 0.45 }));
 manilaCeil.rotation.x = Math.PI / 2;
 manilaCeil.position.set(MANILA_C * CELL_SIZE, WALL_HEIGHT - 0.01, MANILA_R * CELL_SIZE);
 
-// 还原原图坐标：红木圆桌偏房间左下方
-const MANILA_TABLE_X = MANILA_C * CELL_SIZE - 1.6;
-const MANILA_TABLE_Z = MANILA_R * CELL_SIZE + 1.5;
+const MANILA_TABLE_X = MANILA_C * CELL_SIZE - 1.6, MANILA_TABLE_Z = MANILA_R * CELL_SIZE + 1.5;
+const redWoodMat = new THREE.MeshLambertMaterial({ color: 0x8b1e16 }), darkWoodMat = new THREE.MeshLambertMaterial({ color: 0x5c120d });
+const deskTop = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.88, 0.08, 24), redWoodMat); deskTop.position.set(MANILA_TABLE_X, 0.82, MANILA_TABLE_Z);
+const deskPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.80, 14), darkWoodMat); deskPillar.position.set(MANILA_TABLE_X, 0.40, MANILA_TABLE_Z);
+const deskBase = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.48, 0.06, 16), darkWoodMat); deskBase.position.set(MANILA_TABLE_X, 0.03, MANILA_TABLE_Z);
 
-const redWoodMat = new THREE.MeshLambertMaterial({ color: 0x8b1e16 });
-const darkWoodMat = new THREE.MeshLambertMaterial({ color: 0x5c120d });
-
-const deskTop = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.88, 0.08, 24), redWoodMat);
-deskTop.position.set(MANILA_TABLE_X, 0.82, MANILA_TABLE_Z);
-const deskPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.80, 14), darkWoodMat);
-deskPillar.position.set(MANILA_TABLE_X, 0.40, MANILA_TABLE_Z);
-const deskBase = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.48, 0.06, 16), darkWoodMat);
-deskBase.position.set(MANILA_TABLE_X, 0.03, MANILA_TABLE_Z);
-
-// 端正摆放的红木椅子（放大 1.35 倍，比例更真实）
 function createUprightChair(x, z, rotY) {
   const chair = new THREE.Group();
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.46), redWoodMat);
-  seat.position.y = 0.46;
-  const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.06), redWoodMat);
-  back.position.set(0, 0.74, -0.20);
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.06, 0.46), redWoodMat); seat.position.y = 0.46;
+  const back = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.06), redWoodMat); back.position.set(0, 0.74, -0.20);
   const cLegGeo = new THREE.BoxGeometry(0.05, 0.46, 0.05);
-  const l1 = new THREE.Mesh(cLegGeo, darkWoodMat); l1.position.set(-0.18, 0.23, -0.18);
-  const l2 = new THREE.Mesh(cLegGeo, darkWoodMat); l2.position.set( 0.18, 0.23, -0.18);
-  const l3 = new THREE.Mesh(cLegGeo, darkWoodMat); l3.position.set(-0.18, 0.23,  0.18);
-  const l4 = new THREE.Mesh(cLegGeo, darkWoodMat); l4.position.set( 0.18, 0.23,  0.18);
-  chair.add(seat, back, l1, l2, l3, l4);
-  chair.position.set(x, 0, z);
-  chair.rotation.y = rotY;
-  chair.scale.set(1.35, 1.35, 1.35);
+  [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]].forEach(([lx, lz]) => {
+    const leg = new THREE.Mesh(cLegGeo, darkWoodMat); leg.position.set(lx, 0.23, lz); chair.add(leg);
+  });
+  chair.add(seat, back); chair.position.set(x, 0, z); chair.rotation.y = rotY; chair.scale.set(1.35, 1.35, 1.35);
   return chair;
 }
 
@@ -483,90 +414,311 @@ const megDocMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.02, 0.50), docMa
 megDocMesh.position.set(MANILA_TABLE_X - 0.18, 0.87, MANILA_TABLE_Z + 0.12);
 megDocMesh.rotation.y = 0.25;
 
-// 2. 维基原图同款温暖通透漫射点光源
 const manilaLight = new THREE.PointLight(0xfff4d4, 2.3, 22, 0.9);
 manilaLight.position.set(MANILA_C * CELL_SIZE, 2.75, MANILA_R * CELL_SIZE);
-
-// 3. 嵌入式正方形吸顶灯板
-const manilaLampMat = new THREE.MeshBasicMaterial({ color: 0xfffdf5 });
-const manilaLampPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6), manilaLampMat);
+const manilaLampPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6), new THREE.MeshBasicMaterial({ color: 0xfffdf5 }));
 manilaLampPanel.position.set(MANILA_C * CELL_SIZE, WALL_HEIGHT - 0.02, MANILA_R * CELL_SIZE);
 manilaLampPanel.rotation.x = Math.PI / 2;
 
-// 4. 贴合灯板的四向柔和羽化漫射光晕（彻底消除生硬圆锥斜边）
-const mGlowCanvas = document.createElement('canvas');
-mGlowCanvas.width = 128; mGlowCanvas.height = 128;
-const mGlowCtx = mGlowCanvas.getContext('2d');
-const mGlowGrad = mGlowCtx.createRadialGradient(64, 64, 10, 64, 64, 64);
-mGlowGrad.addColorStop(0.0, 'rgba(255, 250, 230, 0.55)');
-mGlowGrad.addColorStop(0.45, 'rgba(255, 245, 210, 0.22)');
-mGlowGrad.addColorStop(1.0, 'rgba(255, 240, 195, 0.0)');
-mGlowCtx.fillStyle = mGlowGrad;
-mGlowCtx.fillRect(0, 0, 128, 128);
-
-const manilaTyndallBeam = new THREE.Mesh(
-  new THREE.PlaneGeometry(4.2, 4.2),
-  new THREE.MeshBasicMaterial({
-    map: new THREE.CanvasTexture(mGlowCanvas),
-    transparent: true,
-    opacity: 0.9,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
-  })
-);
-manilaTyndallBeam.rotation.x = Math.PI / 2;
-manilaTyndallBeam.position.set(MANILA_C * CELL_SIZE, WALL_HEIGHT - 0.025, MANILA_R * CELL_SIZE);
-
-manilaGroup.add(
-  wallWest, wallEast, wallNorth, wallSouth, manilaFloor, manilaCeil,
-  deskTop, deskPillar, deskBase, chairNorth, chairEast,
-  megDocMesh, manilaLight, manilaLampPanel, manilaTyndallBeam
-);
+manilaGroup.add(wallWest, wallEast, wallNorth, wallSouth, manilaFloor, manilaCeil, deskTop, deskPillar, deskBase, chairNorth, chairEast, megDocMesh, manilaLight, manilaLampPanel);
 scene.add(manilaGroup);
 
-
-
-let inManilaRoom = false;
-let canReadMegDoc = false;
-let isNearManilaDoor = false;
-let showDoorPrompt = false;
-const interactRaycaster = new THREE.Raycaster();
-const screenCenter = new THREE.Vector2(0, 0);
+let inManilaRoom = false, canReadMegDoc = false, isNearManilaDoor = false, showDoorPrompt = false;
+const interactRaycaster = new THREE.Raycaster(), screenCenter = new THREE.Vector2(0, 0);
 const interactPromptEl = document.getElementById('interact-prompt');
-let megDocRead = false;
-let isReadingDoc = false;
+let megDocRead = false, isReadingDoc = false;
 
 function isInsideManilaRoom(x, z) {
   if (currentLevel !== 0) return false;
-  const c = Math.round(x / CELL_SIZE);
-  const r = Math.round(z / CELL_SIZE);
-  const inCol = Math.max(c, MANILA_C - 1) === c && Math.min(c, MANILA_C + 1) === c;
-  const inRow = Math.max(r, MANILA_R - 1) === r && Math.min(r, MANILA_R + 1) === r;
-  return inCol && inRow;
+  const c = Math.round(x / CELL_SIZE), r = Math.round(z / CELL_SIZE);
+  return (Math.max(c, MANILA_C - 1) === c && Math.min(c, MANILA_C + 1) === c) && (Math.max(r, MANILA_R - 1) === r && Math.min(r, MANILA_R + 1) === r);
 }
 
 function openMegDocument() {
   isReadingDoc = true;
-  if (document.exitPointerLock) {
-    try { document.exitPointerLock(); } catch (e) {}
-  }
+  if (document.exitPointerLock) try { document.exitPointerLock(); } catch (e) {}
   document.getElementById('meg-doc-screen').style.display = 'flex';
 }
 
-const closeMegBtn = document.getElementById('close-meg-btn');
-if (closeMegBtn) {
-  closeMegBtn.addEventListener('click', () => {
-    document.getElementById('meg-doc-screen').style.display = 'none';
-    isReadingDoc = false;
-    if (!megDocRead) {
-      megDocRead = true;
-      sanity = Math.min(100, sanity + 30);
-      updateSanityUI();
-      playBeep(660, 0.2, 0.12);
-      showToast('已阅读 M.E.G. 档案！理智值恢复 +30 SAN');
-    }
-    if (renderer.domElement.requestPointerLock) {
-      try { renderer.domElement.requestPointerLock(); } catch (e) {}
-    }
-  });
+document.getElementById('close-meg-btn')?.addEventListener('click', () => {
+  document.getElementById('meg-doc-screen').style.display = 'none';
+  isReadingDoc = false;
+  if (!megDocRead) { megDocRead = true; sanity = Math.min(100, sanity + 30); updateSanityUI(); playBeep(660, 0.2, 0.12); showToast('已阅读 M.E.G. 档案！理智值恢复 +30 SAN'); }
+  if (renderer.domElement.requestPointerLock) try { renderer.domElement.requestPointerLock(); } catch (e) {}
+});
+
+  // 6. “细菌 Bacteria” 3D 实体建模与 BFS 迷宫绕障寻路
+const entityGroup = new THREE.Group();
+const bodyMat = new THREE.MeshBasicMaterial({ color: 0x040404 });
+const wireMat = new THREE.MeshBasicMaterial({ color: 0x0d0d0d });
+
+const lowerSpine = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 1.2, 6), bodyMat);
+lowerSpine.position.set(0, 1.3, -0.05); lowerSpine.rotation.x = 0.18;
+const upperSpine = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 1.1, 6), bodyMat);
+upperSpine.position.set(0, 2.25, 0.12); upperSpine.rotation.x = 0.42;
+
+for (let i = 0; i !== 7; i++) {
+  const tendril = new THREE.Mesh(new THREE.TorusGeometry(0.18 + (i % 3) * 0.06, 0.025, 5, 10), wireMat);
+  tendril.position.set((Math.random() - 0.5) * 0.12, 1.85 + i * 0.12, 0.08 + i * 0.02);
+  tendril.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+  entityGroup.add(tendril);
 }
+
+const head = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), bodyMat);
+head.position.set(0, 2.75, 0.34); head.scale.set(0.85, 1.15, 1.2);
+
+const leftArmPivot = new THREE.Group(); leftArmPivot.position.set(-0.22, 2.45, 0.14); leftArmPivot.rotation.set(0.22, 0, 0.18);
+const leftUpperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.032, 1.05, 6), bodyMat); leftUpperArm.position.set(0, -0.525, 0);
+const leftForeArm = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.014, 1.15, 6), bodyMat); leftForeArm.position.set(0, -1.6, 0.14); leftForeArm.rotation.x = -0.25;
+leftArmPivot.add(leftUpperArm, leftForeArm);
+
+const rightArmPivot = new THREE.Group(); rightArmPivot.position.set(0.22, 2.45, 0.14); rightArmPivot.rotation.set(0.22, 0, -0.18);
+const rightUpperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.032, 1.05, 6), bodyMat); rightUpperArm.position.set(0, -0.525, 0);
+const rightForeArm = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.014, 1.15, 6), bodyMat); rightForeArm.position.set(0, -1.6, 0.14); rightForeArm.rotation.x = -0.25;
+rightArmPivot.add(rightUpperArm, rightForeArm);
+
+const leftLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.025, 1.35, 6), bodyMat); leftLeg.position.set(-0.14, 0.675, -0.04);
+const rightLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.025, 1.35, 6), bodyMat); rightLeg.position.set(0.14, 0.675, -0.04);
+
+entityGroup.add(lowerSpine, upperSpine, head, leftArmPivot, rightArmPivot, leftLeg, rightLeg);
+entityGroup.position.set(11 * CELL_SIZE, 0, 11 * CELL_SIZE);
+entityGroup.visible = false;
+scene.add(entityGroup);
+
+let entityWasChasing = false, patrolTarget = null;
+const _entityToPlayerVec = new THREE.Vector3();
+
+function getEntityNextStep(fromX, fromZ, targetX, targetZ) {
+  const startC = Math.round(fromX / CELL_SIZE), startR = Math.round(fromZ / CELL_SIZE);
+  const endC = Math.round(targetX / CELL_SIZE), endR = Math.round(targetZ / CELL_SIZE);
+  if (startC === endC && startR === endR) return { x: targetX, z: targetZ };
+
+  const queue = [[startC, startR]], cameFrom = new Map();
+  cameFrom.set(`${startC},${startR}`, null);
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  let found = false;
+
+   while (queue.length !== 0) {
+    const [c, r] = queue.shift();
+    if (c === endC && r === endR) { found = true; break; }
+    for (const [dc, dr] of dirs) {
+      const nc = c + dc, nr = r + dr, key = `${nc},${nr}`;
+      const inBounds = (Math.max(nr, 0) === nr) && (Math.min(nr, ROWS - 1) === nr) && (Math.max(nc, 0) === nc) && (Math.min(nc, COLS - 1) === nc);
+      if (!cameFrom.has(key) && inBounds && MAZE[nr][nc] === 0) {
+        cameFrom.set(key, [c, r]);
+        queue.push([nc, nr]);
+      }
+    }
+  }
+  if (!found) return { x: targetX, z: targetZ };
+
+  let curr = [endC, endR], prev = cameFrom.get(`${curr[0]},${curr[1]}`);
+  while (prev && !(prev[0] === startC && prev[1] === startR)) {
+    curr = prev;
+    prev = cameFrom.get(`${curr[0]},${curr[1]}`);
+  }
+  return { x: curr[0] * CELL_SIZE, z: curr[1] * CELL_SIZE };
+}
+
+function pickRandomPatrolPoint() {
+  for (let i = 0; i !== 30; i++) {
+    const r = Math.floor(Math.random() * ROWS), c = Math.floor(Math.random() * COLS);
+    if (MAZE[r][c] === 0) return { x: c * CELL_SIZE, z: r * CELL_SIZE };
+  }
+  return { x: 11 * CELL_SIZE, z: 9 * CELL_SIZE };
+}
+
+function resetEntityForLevel(level) {
+  entityWasChasing = false; patrolTarget = null;
+  if (level === 0) {
+    entityGroup.visible = false;
+    entityGroup.position.set(-999, -999, -999);
+  } else {
+    entityGroup.visible = true;
+    entityGroup.position.set(11 * CELL_SIZE, 0, 11 * CELL_SIZE);
+  }
+}
+
+function updateEntityAI(dt) {
+  const dangerEl = document.getElementById('danger-vignette');
+  if (currentLevel === 0) {
+    entityGroup.visible = false; entityWasChasing = false;
+    if (dangerEl) dangerEl.style.boxShadow = 'inset 0 0 95px rgba(220, 0, 0, 0)';
+    return false;
+  }
+  entityGroup.visible = true;
+  _entityToPlayerVec.subVectors(camera.position, entityGroup.position);
+  _entityToPlayerVec.y = 0;
+  const distToPlayer = _entityToPlayerVec.length();
+  // 贴身攻击判定（改用全局生命值扣除，不再秒杀吞噬）
+  window._bacteriaAtkCd = Math.max(0, (window._bacteriaAtkCd || 0) - dt);
+  if (Math.min(distToPlayer, 1.15) === distToPlayer && window._bacteriaAtkCd === 0) {
+    window._bacteriaAtkCd = 1.2;
+    if (typeof playBeep === 'function') playBeep(95, 0.3, 0.22);
+    if (typeof showToast === 'function') 
+    reduceSanity(35);
+    return false;
+  }
+
+  const territoryRange = flashlightOn ? 22 : 10;
+  const inTerritory = Math.min(distToPlayer, territoryRange) === distToPlayer;
+  let blockedByWall = false;
+  if (inTerritory) {
+    for (let s = 1; Math.min(s, 6) === s; s++) {
+      const t = s / 7;
+      if (checkWallCollision(entityGroup.position.x + (camera.position.x - entityGroup.position.x) * t, entityGroup.position.z + (camera.position.z - entityGroup.position.z) * t)) {
+        blockedByWall = true; break;
+      }
+    }
+  }
+  const isChasing = inTerritory && !blockedByWall && !inManilaRoom;
+  entityWasChasing = isChasing;
+
+  let moveTargetX = camera.position.x, moveTargetZ = camera.position.z, entitySpeed = 1.8;
+  if (isChasing) {
+    patrolTarget = { x: camera.position.x, z: camera.position.z };
+    entitySpeed = (flashlightOn ? 3.25 : 2.55) * (currentLevel === 1 ? 1.15 : 1);
+    const nextStep = getEntityNextStep(entityGroup.position.x, entityGroup.position.z, camera.position.x, camera.position.z);
+    moveTargetX = nextStep.x; moveTargetZ = nextStep.z;
+  } else {
+    if (!patrolTarget || Math.hypot(patrolTarget.x - entityGroup.position.x, patrolTarget.z - entityGroup.position.z) <= 1.2) {
+      patrolTarget = pickRandomPatrolPoint();
+    }
+    const nextStep = getEntityNextStep(entityGroup.position.x, entityGroup.position.z, patrolTarget.x, patrolTarget.z);
+    moveTargetX = nextStep.x; moveTargetZ = nextStep.z;
+  }
+
+  const stepDx = moveTargetX - entityGroup.position.x, stepDz = moveTargetZ - entityGroup.position.z;
+  const stepDist = Math.hypot(stepDx, stepDz);
+  if (Math.max(stepDist, 0.05) === stepDist) {
+    const dirX = stepDx / stepDist, dirZ = stepDz / stepDist;
+    const eNextX = entityGroup.position.x + dirX * entitySpeed * dt, eNextZ = entityGroup.position.z + dirZ * entitySpeed * dt;
+    if (!checkWallCollision(eNextX, entityGroup.position.z)) entityGroup.position.x = eNextX;
+    if (!checkWallCollision(entityGroup.position.x, eNextZ)) entityGroup.position.z = eNextZ;
+    entityGroup.lookAt(entityGroup.position.x + dirX, 0, entityGroup.position.z + dirZ);
+  }
+  if (dangerEl) {
+    dangerEl.style.boxShadow = `inset 0 0 95px rgba(220, 0, 0, ${isChasing ? Math.max(0.15, Math.min(0.85, (territoryRange - distToPlayer) / territoryRange)) : 0})`;
+  }
+  return false;
+}
+
+// 7. 实体同化与自由变身状态机
+window.entityAssimilation = {
+  digestedEntities: [],
+  activeSlotId: null,
+  digestProgress: 0,
+  isHalfEntity: false,
+  isTransformed: false,
+  weaknessTimer: 0
+};
+
+
+window.consumePurifiedEntity = function (entityId) {
+  if (entityAssimilation.isHalfEntity || entityAssimilation.digestedEntities.includes(entityId)) return false;
+  entityAssimilation.activeSlotId = entityId;
+  entityAssimilation.digestProgress = 0;
+  entityAssimilation.isHalfEntity = true;
+  entityAssimilation.isTransformed = false;
+  updateSanityUI();
+  return true;
+};
+
+window.addDigestProgress = function (amount) {
+  if (!entityAssimilation.isHalfEntity || !entityAssimilation.activeSlotId) return;
+  entityAssimilation.digestProgress = Math.min(100, entityAssimilation.digestProgress + amount);
+  if (entityAssimilation.digestProgress >= 100) {
+    entityAssimilation.isHalfEntity = false;
+    if (!entityAssimilation.digestedEntities.includes(entityAssimilation.activeSlotId)) {
+      entityAssimilation.digestedEntities.push(entityAssimilation.activeSlotId);
+    }
+  }
+  updateSanityUI();
+};
+
+window.toggleEntityTransform = function () {
+  if (!isPlaying || isCollapsing || entityAssimilation.isHalfEntity || entityAssimilation.weaknessTimer > 0) return;
+  if (!entityAssimilation.activeSlotId && entityAssimilation.digestedEntities.length === 0) return;
+  if (!entityAssimilation.activeSlotId) {
+    entityAssimilation.activeSlotId = entityAssimilation.digestedEntities[entityAssimilation.digestedEntities.length - 1];
+  }
+  entityAssimilation.isTransformed = !entityAssimilation.isTransformed;
+  updateSanityUI();
+};
+
+window.triggerSanityExhaustion = function () {
+  if (entityAssimilation.isTransformed) entityAssimilation.isTransformed = false;
+  if (!(entityAssimilation.weaknessTimer > 0)) {
+    entityAssimilation.weaknessTimer = 15.0;
+    stamina = Math.min(stamina, 20);
+  }
+  updateSanityUI();
+};
+
+function updateEntityAssimilation(dt) {
+  if (entityAssimilation.weaknessTimer > 0) {
+    entityAssimilation.weaknessTimer = Math.max(0, entityAssimilation.weaknessTimer - dt);
+    const weakEl = document.getElementById('weakness-vignette');
+    if (weakEl) weakEl.style.boxShadow = `inset 0 0 120px rgba(10, 10, 12, ${entityAssimilation.weaknessTimer > 0 ? 0.78 : 0})`;
+  }
+  if (entityAssimilation.isHalfEntity && !inManilaRoom) sanity = Math.max(0, sanity - dt * 0.55);
+  if (entityAssimilation.isTransformed) sanity = Math.max(0, sanity - dt * 3.2);
+   if (sanity === 0) {
+    reduceSanity(0);
+    return;
+  }
+
+  updateSanityUI();
+}
+
+// 8. 六阶实体原生 3D 建模工厂（飞蛾 + 猎犬）
+window.EntityModels = {
+  createDeathMoth() {
+    const group = new THREE.Group();
+    const furMat = new THREE.MeshStandardMaterial({ color: 0x6b5b47, roughness: 0.95 });
+    const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), furMat); thorax.scale.set(0.9, 0.9, 1.35);
+    const abdomen = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.34, 8), furMat); abdomen.rotation.x = -Math.PI / 2; abdomen.position.z = -0.24;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), furMat); head.position.z = 0.16;
+    const antMat = new THREE.MeshBasicMaterial({ color: 0xd6cbb8 });
+    [-1, 1].forEach(side => {
+      const ant = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.18, 5), antMat);
+      ant.position.set(side * 0.05, 0.05, 0.24); ant.rotation.set(0.7, side * 0.35, -side * 0.3); group.add(ant);
+    });
+    const wingMat = new THREE.MeshStandardMaterial({ color: 0xd8ccb4, emissive: 0xfff3c4, emissiveIntensity: 0.28, side: THREE.DoubleSide, transparent: true, opacity: 0.92 });
+    const eyeSpotMat = new THREE.MeshBasicMaterial({ color: 0x2b2118, side: THREE.DoubleSide });
+    const buildWing = (dir) => {
+      const wGroup = new THREE.Group();
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(0.46, 0.26), wingMat); pane.position.set(dir * 0.24, 0.02, 0.04);
+      const spot = new THREE.Mesh(new THREE.CircleGeometry(0.045, 10), eyeSpotMat); spot.rotation.x = -Math.PI / 2; spot.position.set(dir * 0.28, 0.025, 0.05);
+      wGroup.add(pane, spot); return wGroup;
+    };
+    const wingL = buildWing(-1), wingR = buildWing(1);
+    group.add(thorax, abdomen, head, wingL, wingR);
+    return { mesh: group, wingL, wingR };
+  },
+  createHound() {
+    const group = new THREE.Group();
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0x4a3531, roughness: 0.88 });
+    const hairMat = new THREE.MeshBasicMaterial({ color: 0x0a0909 }), eyeMat = new THREE.MeshBasicMaterial({ color: 0xffaa00 }), toothMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.56), skinMat); chest.position.set(0, 0.62, 0.22); chest.rotation.x = -0.12;
+    const waist = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 0.52), skinMat); waist.position.set(0, 0.56, -0.26);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.40), skinMat); head.position.set(0, 0.74, 0.62);
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.12, 0.36), skinMat); jaw.position.set(0, 0.54, 0.64); jaw.rotation.x = 0.28;
+    for (let t = -2; t <= 2; t++) {
+      const fang = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.07, 4), toothMat); fang.position.set(t * 0.055, 0.61, 0.80); fang.rotation.x = Math.PI; group.add(fang);
+    }
+    for (let h = 0; h < 14; h++) {
+      const ang = (h / 14) * Math.PI * 2;
+      const strand = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.52, 5), hairMat);
+      strand.position.set(Math.cos(ang) * 0.17, 0.72, 0.58 + Math.sin(ang) * 0.17); strand.rotation.set(Math.sin(ang) * 0.25, 0, -Math.cos(ang) * 0.25); group.add(strand);
+    }
+    const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.038, 6, 6), eyeMat); eyeL.position.set(-0.09, 0.76, 0.83);
+    const eyeR = new THREE.Mesh(new THREE.SphereGeometry(0.038, 6, 6), eyeMat); eyeR.position.set(0.09, 0.76, 0.83);
+    const legs = [];
+    [[-0.22, 0.38], [0.22, 0.38], [-0.18, -0.38], [0.18, -0.38]].forEach(([lx, lz]) => {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.025, 0.58, 6), skinMat); leg.position.set(lx, 0.29, lz); group.add(leg); legs.push(leg);
+    });
+    group.add(chest, waist, head, jaw, eyeL, eyeR);
+    return { mesh: group, legs, eyeMat };
+  }
+};

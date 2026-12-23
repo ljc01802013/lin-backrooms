@@ -66,6 +66,76 @@
       box-shadow: 0 8px 24px rgba(0,0,0,0.85);
       display: flex; flex-direction: column; gap: 8px; max-width: 300px;
     }
+      /* === 固定屏幕比例自适应（外层 100% 严丝合缝铺满全屏，内部按视口比例固定缩放） === */
+    #lobby-top-left-account {
+      top: 2vh !important; left: 1.5vw !important;
+      padding: 0.9vh 1.4vw !important; font-size: clamp(11px, 1.05vw, 15px) !important;
+      min-width: 12vw !important;
+    }
+    #lobby-top-left-friend {
+      top: 7.2vh !important; left: 1.5vw !important;
+      padding: 0.9vh 1.4vw !important; font-size: clamp(11px, 1.05vw, 15px) !important;
+      min-width: 12vw !important;
+    }
+    #lobby-bottom-left-enter {
+      bottom: 4.5vh !important; left: 2.5vw !important;
+      padding: 1.8vh 3vw !important; font-size: clamp(14px, 1.5vw, 22px) !important;
+    }
+
+    /* === 全局所有弹窗统一 100vw × 100vh 严丝合缝全屏铺满，绝不露边 === */
+    #mp-auth-modal,
+    #mp-account-center-modal,
+    #lobby-mode-choice-modal,
+    #lobby-3v3-browser-modal,
+    #l1-bench-modal,
+    #doc-overlay,
+    #mp-friend-drawer {
+      position: fixed !important;
+      inset: 0 !important;
+      top: 0 !important;
+      left: 0 !important;
+      transform: none !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      max-width: none !important;
+      max-height: none !important;
+      padding: 0 !important;
+      margin: 0 !important;
+      border: none !important;
+      border-radius: 0 !important;
+      background: #0e100c !important;
+      box-sizing: border-box !important;
+      overflow-y: auto !important;
+    }
+
+           #mp-auth-modal > div,
+    #mp-account-center-modal > div,
+    #lobby-mode-choice-modal > div,
+    #lobby-3v3-browser-modal > div,
+    #l1-bench-modal .bench-box,
+    #doc-overlay > div {
+      width: 390px !important;
+      max-width: 90vw !important;
+      margin: auto !important;
+      border: 1.5px solid #4c593e !important;
+      border-radius: 6px !important;
+      background: #141711 !important;
+      padding: 22px 20px !important;
+      box-sizing: border-box !important;
+      font-size: 14px !important;
+    }
+
+
+    #mp-friend-drawer {
+      padding: 24px max(16px, calc(50vw - 220px)) !important;
+      font-size: 14px !important;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    #mp-friend-drawer > div:last-child {
+      max-height: 55vh !important;
+    }
   `;
   document.head.appendChild(style);
 
@@ -354,7 +424,7 @@
         resolve(res);
       };
 
-      setTimeout(() => done({ ok: false, msg: '本地无此账号（若在其他设备，请保持旧设备网页打开后再登录）' }), 3800);
+      setTimeout(() => done({ ok: false, msg: '本地无此账号（若在其他设备，请保持旧设备网页打开后再登录）' }), 8000);
 
       tempPeer.on('open', () => {
         const conn = tempPeer.connect(toPresenceId(username), { reliable: true });
@@ -517,4 +587,282 @@
     hookLobbySlideUp();
     patchJoinWithApproval();
   }
+    // -------------------------------------------------------------------
+    // -------------------------------------------------------------------
+  // 5. 纯本地存档槽位精确位置与状态记录（退出前位置 / 朝向 / 层级 / 背包）
+  // -------------------------------------------------------------------
+  const SLOT_STATE_PREFIX = 'br3d_slot_state_v1_';
+
+  window.saveCurrentSlotPositionAndState = function () {
+    if (typeof isPlaying === 'undefined' || !isPlaying || typeof camera === 'undefined') return;
+    const slotId = window.activeSaveSlotId;
+    if (!slotId) return;
+
+    const curLvl = typeof currentLevel !== 'undefined' ? currentLevel : 0;
+    const snapshot = {
+      savedAt: Date.now(),
+      level: curLvl,
+      x: Number(camera.position.x.toFixed(3)),
+      z: Number(camera.position.z.toFixed(3)),
+      yaw: typeof yaw !== 'undefined' ? Number(yaw.toFixed(4)) : 0,
+      sanity: typeof sanity !== 'undefined' ? sanity : 100,
+      thirst: typeof thirst !== 'undefined' ? thirst : 100,
+      hunger: typeof hunger !== 'undefined' ? hunger : 100,
+      stamina: typeof stamina !== 'undefined' ? stamina : 100,
+      gear: typeof playerGear !== 'undefined' ? {
+        hands: playerGear.hands,
+        pockets: playerGear.pockets,
+        bag: playerGear.bag,
+        equippedBackpack: typeof equippedBackpack !== 'undefined' ? equippedBackpack : null
+      } : null
+    };
+
+    try {
+      localStorage.setItem(SLOT_STATE_PREFIX + slotId, JSON.stringify(snapshot));
+      const saves = JSON.parse(localStorage.getItem('br3d_lobby_save_slots_v1') || '[]');
+      const targetSlot = saves.find(s => s.id === slotId);
+      if (targetSlot) {
+        targetSlot.level = curLvl;
+        targetSlot.updatedAt = Date.now();
+        localStorage.setItem('br3d_lobby_save_slots_v1', JSON.stringify(saves));
+      }
+    } catch (e) {}
+  };
+
+  // 接管【继续存档】与【返回大厅】：等所有脚本加载完毕后再挂载，彻底防止被 game_main.js 覆盖！
+  function bindSlotPositionHooks() {
+    if (typeof window.loadLobbySaveSlot === 'function' && !window.loadLobbySaveSlot.__posHooked) {
+      const _origLoadSlot = window.loadLobbySaveSlot;
+      window.loadLobbySaveSlot = function (slotId) {
+        let savedState = null;
+        try {
+          const raw = localStorage.getItem(SLOT_STATE_PREFIX + slotId);
+          if (raw) savedState = JSON.parse(raw);
+        } catch (e) {}
+
+        if (savedState && typeof savedState.level === 'number') {
+          try {
+            const saves = JSON.parse(localStorage.getItem('br3d_lobby_save_slots_v1') || '[]');
+            const slot = saves.find(s => s.id === slotId);
+            if (slot) {
+              slot.level = savedState.level;
+              localStorage.setItem('br3d_lobby_save_slots_v1', JSON.stringify(saves));
+            }
+          } catch (e) {}
+        }
+
+        _origLoadSlot.call(this, slotId);
+
+        if (savedState && typeof camera !== 'undefined') {
+          const applySavedPos = () => {
+            if (typeof savedState.x === 'number' && typeof savedState.z === 'number') {
+              camera.position.set(savedState.x, 1.65, savedState.z);
+            }
+            if (typeof savedState.yaw === 'number') yaw = savedState.yaw;
+          };
+                 applySavedPos();
+          if (savedState.gear && typeof playerGear !== 'undefined') {
+            const hasAnySavedItem =
+              (savedState.gear.hands || []).some(Boolean) ||
+              (savedState.gear.pockets || []).some(Boolean) ||
+              (savedState.gear.bag || []).some(Boolean) ||
+              !!savedState.gear.equippedBackpack;
+
+            if (hasAnySavedItem) {
+              if (Array.isArray(savedState.gear.hands)) playerGear.hands = savedState.gear.hands;
+              if (Array.isArray(savedState.gear.pockets)) playerGear.pockets = savedState.gear.pockets;
+              if (Array.isArray(savedState.gear.bag)) playerGear.bag = savedState.gear.bag;
+              if (savedState.gear.equippedBackpack) equippedBackpack = savedState.gear.equippedBackpack;
+              if (typeof syncAllGearUI === 'function') syncAllGearUI();
+            }
+          }
+
+          if (typeof sanity !== 'undefined' && typeof savedState.sanity === 'number') sanity = savedState.sanity;
+          if (typeof thirst !== 'undefined' && typeof savedState.thirst === 'number') thirst = savedState.thirst;
+          if (typeof hunger !== 'undefined' && typeof savedState.hunger === 'number') hunger = savedState.hunger;
+          if (typeof stamina !== 'undefined' && typeof savedState.stamina === 'number') stamina = savedState.stamina;
+          if (typeof updateSanityUI === 'function') updateSanityUI();
+          if (typeof showToast === 'function') showToast(`📍 已恢复上次退出位置（LEVEL ${savedState.level}）`);
+        }
+      };
+      window.loadLobbySaveSlot.__posHooked = true;
+    }
+
+    if (typeof window.returnToLobby === 'function' && !window.returnToLobby.__posHooked) {
+      const _origRet = window.returnToLobby;
+      window.returnToLobby = function () {
+        window.saveCurrentSlotPositionAndState();
+        _origRet.apply(this, arguments);
+      };
+      window.returnToLobby.__posHooked = true;
+    }
+  }
+
+  bindSlotPositionHooks();
+  window.addEventListener('load', bindSlotPositionHooks);
+  setInterval(() => {
+    bindSlotPositionHooks();
+    window.saveCurrentSlotPositionAndState();
+  }, 1500);
+  window.addEventListener('beforeunload', () => window.saveCurrentSlotPositionAndState());
+
+    // -------------------------------------------------------------------
+  // 6. 全服公平世界规则（死亡不掉落 / 极限硬核）+ 无刷新原地复活引擎
+  // -------------------------------------------------------------------
+  window.worldRules = window.worldRules || {
+    keepInventory: true,  // 默认开启死亡不掉落（类似《我的世界》keepInventory）
+    hardcoreMode: false   // 极限硬核模式（开启后全服死亡必死、不可复活）
+  };
+
+  function scatterPlayerItemsOnDeath() {
+    if (window.worldRules.keepInventory || typeof playerGear === 'undefined') return;
+    const allDrops = [];
+    ['hands', 'pockets', 'bag'].forEach(zone => {
+      const arr = playerGear[zone] || [];
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i]) { allDrops.push(arr[i]); arr[i] = null; }
+      }
+    });
+    if (typeof equippedBackpack !== 'undefined' && equippedBackpack) {
+      allDrops.push({ id: 'backpack', name: '流浪者背包', size: 10 });
+      equippedBackpack = null;
+    }
+    if (typeof syncAllGearUI === 'function') syncAllGearUI();
+
+    if (typeof scene !== 'undefined' && typeof camera !== 'undefined' && typeof worldPickups !== 'undefined') {
+      allDrops.forEach((it, idx) => {
+        const ang = (idx / Math.max(1, allDrops.length)) * Math.PI * 2;
+        const dx = camera.position.x + Math.cos(ang) * 0.7;
+        const dz = camera.position.z + Math.sin(ang) * 0.7;
+        const mesh = (window.PropModels && typeof window.PropModels.createDropItemModel === 'function')
+          ? window.PropModels.createDropItemModel(it.id)
+          : new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.22), new THREE.MeshStandardMaterial({ color: 0xd4be6a }));
+        mesh.position.set(dx, 0.25, dz);
+        scene.add(mesh);
+        worldPickups.push({ itemId: it.id, label: `${it.name} (${it.size || 1}格)`, mesh, picked: false });
+      });
+    }
+  }
+
+  // 无刷新原地复活（保留当前位置、层级与未掉落物品，绝不刷新网页）
+  window.respawnPlayerInPlace = function () {
+    if (window.worldRules.hardcoreMode) return;
+    document.getElementById('end-screen').style.display = 'none';
+    const wipeEl = document.getElementById('mp-wipe-overlay');
+    if (wipeEl) wipeEl.style.display = 'none';
+
+    if (window.mpState) {
+      window.mpState.isDowned = false;
+      window.mpState.isDeadSpectating = false;
+      window.mpState.wipeModalShown = false;
+      window.mpState.downedTimer = 60.0;
+    }
+
+    if (typeof sanity !== 'undefined') sanity = 100;
+    if (typeof thirst !== 'undefined') thirst = Math.max(thirst || 0, 80);
+    if (typeof hunger !== 'undefined') hunger = Math.max(hunger || 0, 80);
+    if (typeof stamina !== 'undefined') stamina = 100;
+    if (typeof camera !== 'undefined') { camera.position.y = 1.65; camera.rotation.z = 0; }
+    if (typeof updateSanityUI === 'function') updateSanityUI();
+
+    isPlaying = true;
+    if (typeof renderer !== 'undefined' && renderer.domElement.requestPointerLock) {
+      try { renderer.domElement.requestPointerLock(); } catch (e) {}
+    }
+    if (typeof showToast === 'function') showToast('✨ 你已重新凝聚意识并复活！');
+  };
+
+  // 接管 endGame：接入【原地复活】按钮、硬核模式锁定与死亡掉落判定
+  function patchEndGameWithRevive() {
+    if (typeof window.endGame !== 'function' || window.endGame.__revivePatched) return;
+    const origEnd = window.endGame;
+    window.endGame = function (win, forceHardcore) {
+      const isHardcore = !!(forceHardcore || window.worldRules.hardcoreMode);
+      if (!win) scatterPlayerItemsOnDeath();
+      origEnd.call(this, win);
+
+      const titleEl = document.getElementById('end-title');
+      const descEl = document.getElementById('end-desc');
+      const restartBtn = document.getElementById('restart-btn');
+      let reviveBtn = document.getElementById('revive-inplace-btn');
+      if (!reviveBtn && restartBtn && restartBtn.parentElement) {
+        reviveBtn = document.createElement('button');
+        reviveBtn.id = 'revive-inplace-btn';
+        reviveBtn.className = restartBtn.className;
+        reviveBtn.style.background = '#52ff7f';
+        reviveBtn.style.color = '#0b140c';
+        reviveBtn.innerText = '✨ 原地复活';
+        reviveBtn.onclick = () => window.respawnPlayerInPlace();
+        restartBtn.parentElement.insertBefore(reviveBtn, restartBtn);
+      }
+
+      if (win) {
+        if (reviveBtn) reviveBtn.style.display = 'none';
+      } else if (isHardcore) {
+        if (titleEl) titleEl.innerText = '💀 极限硬核 · 灵魂彻底湮灭';
+        if (descEl) descEl.innerText = '当前世界已开启【极限硬核模式】，死亡不可复活！';
+        if (reviveBtn) reviveBtn.style.display = 'none';
+        if (restartBtn) {
+          restartBtn.innerText = '返回大厅';
+          restartBtn.onclick = () => { if (typeof window.returnToLobby === 'function') window.returnToLobby(); };
+        }
+      } else {
+        if (titleEl) titleEl.innerText = `意识溃散于 LEVEL ${typeof currentLevel !== 'undefined' ? currentLevel : 0}`;
+        if (descEl) descEl.innerText = window.worldRules.keepInventory
+          ? '已开启【死亡不掉落】，随身物品完整保留。'
+          : '未开启死亡不掉落，物品已散落在死亡地点。';
+        if (reviveBtn) reviveBtn.style.display = 'inline-block';
+        if (restartBtn) {
+          restartBtn.innerText = '返回大厅';
+          restartBtn.onclick = () => { if (typeof window.returnToLobby === 'function') window.returnToLobby(); };
+        }
+      }
+    };
+    window.endGame.__revivePatched = true;
+  }
+
+  // 在暂停菜单注入全服同步的世界规则面板（无特权，全员同步生效）
+  function injectWorldRulesUI() {
+    const menuBox = document.querySelector('#pause-menu .menu-box');
+    if (!menuBox || document.getElementById('world-rules-box')) return;
+    const box = document.createElement('div');
+    box.id = 'world-rules-box';
+    box.style.cssText = 'margin-top:10px; padding:10px; background:rgba(16,19,14,0.92); border:1px solid #5c7349; border-radius:4px; text-align:left; font-size:12.5px;';
+    box.innerHTML = `
+      <div style="color:#ffd954; font-weight:bold; margin-bottom:6px;">🌍 世界规则（全服同步·无特权）</div>
+      <label style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; cursor:pointer;">
+        <span>🎒 死亡不掉落 (keepInventory)</span>
+        <input id="rule-keep-inv" type="checkbox" ${window.worldRules.keepInventory ? 'checked' : ''}>
+      </label>
+      <label style="display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
+        <span>💀 极限硬核模式 (死亡必死)</span>
+        <input id="rule-hardcore" type="checkbox" ${window.worldRules.hardcoreMode ? 'checked' : ''}>
+      </label>
+    `;
+    menuBox.appendChild(box);
+
+    const syncRules = () => {
+      window.worldRules.keepInventory = !!box.querySelector('#rule-keep-inv').checked;
+      window.worldRules.hardcoreMode = !!box.querySelector('#rule-hardcore').checked;
+      if (typeof window.broadcastToMesh === 'function') {
+        window.broadcastToMesh({ type: 'WORLD_RULES_SYNC', rules: window.worldRules });
+      }
+      if (typeof showToast === 'function') {
+        showToast(`🌍 全服规则已同步：死亡${window.worldRules.keepInventory ? '不掉落' : '掉落'} | ${window.worldRules.hardcoreMode ? '极限硬核' : '允许复活'}`);
+      }
+    };
+    box.querySelector('#rule-keep-inv').onchange = syncRules;
+    box.querySelector('#rule-hardcore').onchange = syncRules;
+  }
+
+  setInterval(() => {
+    patchEndGameWithRevive();
+    injectWorldRulesUI();
+    const keepChk = document.getElementById('rule-keep-inv');
+    const hcChk = document.getElementById('rule-hardcore');
+    if (keepChk) keepChk.checked = !!window.worldRules.keepInventory;
+    if (hcChk) hcChk.checked = !!window.worldRules.hardcoreMode;
+  }, 400);
+
+
 })();
