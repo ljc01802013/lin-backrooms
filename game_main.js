@@ -395,17 +395,21 @@ function resetGame() {
   }
 
   pitch = 0;
-  stamina = 100;
+  window.MAX_STAMINA = 100;
+  stamina = window.MAX_STAMINA;
   collectedTapes = 0;
   exitDoorOpened = false;
   flashlightOn = false;
   flashlight.intensity = 0;
 
-  if (typeof playerGear !== 'undefined') {
-    playerGear.hands = [null, null];
-    playerGear.pockets = [null, null, null, null];
-    playerGear.bag = [];
-    equippedBackpack = null;
+   if (typeof playerGear !== 'undefined') {
+    if (window.__freshNewSave) {
+      playerGear.hands = [null, null];
+      playerGear.pockets = [null, null, null, null];
+      playerGear.bag = [];
+      equippedBackpack = null;
+      window.__freshNewSave = false;
+    }
     if (typeof syncHotbarAndPocketsUI === 'function') syncHotbarAndPocketsUI();
   }
 
@@ -626,15 +630,6 @@ function animate(now) {
   updateFlashlightPhysics(now * 0.001, false);
 
   if (!isPlaying) {
-    scene.traverse(obj => {
-      if (obj.isMesh) {
-        const hasPos = obj.geometry && obj.geometry.attributes && obj.geometry.attributes.position;
-        if (!hasPos) obj.visible = false;
-      }
-      if (obj.isInstancedMesh) {
-        if (!obj.instanceMatrix || obj.count <= 0) obj.visible = false;
-      }
-    });
     renderer.render(scene, camera);
     return;
   }
@@ -710,11 +705,13 @@ function animate(now) {
 
   window.triggerPlayerJump = function () {
     if (window.mpState && window.mpState.isDowned) return;
-    if (phys.verticalOffset <= 0.01 && stamina >= 8) {
+    if (phys.verticalOffset <= 0.05 && stamina >= 8) {
       phys.isCrouching = false;
       phys.isSliding = false;
+      phys.slideTimer = 0;
+      phys.verticalOffset = 0.001;
       phys.verticalVel = 5.4;
-      stamina = Math.max(0, stamina - 8);
+      stamina = Math.max(0, stamina - 5);
       if (typeof playBeep === 'function') playBeep(220, 0.06, 0.08);
     }
   };
@@ -722,8 +719,7 @@ function animate(now) {
   window.triggerPlayerCrouchOrSlide = function () {
     if (window.mpState && window.mpState.isDowned) return;
     if (phys.isSliding) return;
-    // 在奔跑（速度 > 4.6）且落地时按 C -> 发动高速贴地滑铲！速度继承当前移动速度
-    if (phys.lastMoveSpeed > 4.6 && phys.verticalOffset <= 0.05 && stamina >= 12) {
+    if (phys.lastMoveSpeed > 4.6 && phys.verticalOffset <= 0.06 && stamina >= 12) {
       phys.isSliding = true;
       phys.isCrouching = true;
       phys.slideTimer = 0.68;
@@ -731,7 +727,7 @@ function animate(now) {
       phys.slideVx = -Math.sin(yaw) * slideSpd;
       phys.slideVz = -Math.cos(yaw) * slideSpd;
       phys.slideHitSet.clear();
-      stamina = Math.max(0, stamina - 12);
+      stamina = Math.max(0, stamina - 9);
       if (typeof playFootstepSound === 'function') playFootstepSound(true);
       if (typeof showToast === 'function') showToast('⚡ 战术滑铲！');
     } else {
@@ -765,10 +761,14 @@ function animate(now) {
   let speed = phys.isCrouching ? 2.2 : 4.0;
   if (wantsSprint && !phys.isCrouching && stamina > 5) {
     speed = 6.9;
-    stamina = Math.max(0, stamina - 18 * dt);
-  } else {
-    stamina = Math.min(100, stamina + 15 * dt);
+    stamina = Math.max(0, stamina - 9 * dt);
+   } else {
+    const maxStam = window.MAX_STAMINA || 100;
+    stamina = Math.min(maxStam, stamina + 6.5 * dt);
   }
+
+  const staminaBarEl = document.getElementById('stamina-bar');
+  if (staminaBarEl) staminaBarEl.style.width = ((stamina / (window.MAX_STAMINA || 100)) * 100) + '%';
 
   document.getElementById('stamina-bar').style.width = stamina + '%';
   if (typeof updateEntityAssimilation === 'function') updateEntityAssimilation(dt);
@@ -864,12 +864,15 @@ function animate(now) {
     : 0;
   camera.position.y = phys.currentEyeH + phys.verticalOffset + bobY;
 
-  if (phys.isSliding) {
+  if (window.mpState && window.mpState.isDowned) {
+    // 倒地倾斜由联机状态控制
+  } else if (phys.isSliding) {
     camera.rotation.z += (-0.095 - camera.rotation.z) * Math.min(1, dt * 15);
-  } else if (moveDir.lengthSq() > 0) {
+  } else if (moveDir.lengthSq() > 0.0001) {
     camera.rotation.z = Math.cos((camera.userData.bobPhase || 0) * 0.5) * (camera.userData.bobRoll || 0);
   } else {
-    camera.rotation.z *= 0.85;
+    camera.rotation.z *= 0.7;
+    if (Math.abs(camera.rotation.z) < 0.002) camera.rotation.z = 0;
   }
 
 
@@ -1252,6 +1255,7 @@ window.renderLobbySaveList = function () {
 };
 
 window.startNewSaveGame = function () {
+  window.__freshNewSave = true;
   const saves = getLobbySaves();
   const newSeed = Math.floor(100000 + Math.random() * 900000);
   const slotId = 'save_' + Date.now();

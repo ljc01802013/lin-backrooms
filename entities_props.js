@@ -529,14 +529,18 @@ function pickRandomPatrolPoint() {
 }
 
 function resetEntityForLevel(level) {
-  entityWasChasing = false; patrolTarget = null;
+  entityWasChasing = false;
+  patrolTarget = null;
   if (level === 0) {
     entityGroup.visible = false;
     entityGroup.position.set(-999, -999, -999);
-  } else {
+   } else {
     entityGroup.visible = true;
+    window.bacteriaHp = 140;
+    window.bacteriaHitFlash = 0;
     entityGroup.position.set(11 * CELL_SIZE, 0, 11 * CELL_SIZE);
   }
+
 }
 
 function updateEntityAI(dt) {
@@ -546,7 +550,19 @@ function updateEntityAI(dt) {
     if (dangerEl) dangerEl.style.boxShadow = 'inset 0 0 95px rgba(220, 0, 0, 0)';
     return false;
   }
+   if (typeof window.bacteriaHp === 'number' && Math.min(window.bacteriaHp, 0) === window.bacteriaHp) {
+    entityGroup.visible = false;
+    if (dangerEl) dangerEl.style.boxShadow = 'inset 0 0 95px rgba(220, 0, 0, 0)';
+    return false;
+  }
   entityGroup.visible = true;
+  if (typeof window.bacteriaHitFlash === 'number' && Math.max(window.bacteriaHitFlash, 0) === window.bacteriaHitFlash && window.bacteriaHitFlash !== 0) {
+    window.bacteriaHitFlash = Math.max(0, window.bacteriaHitFlash - dt);
+    const on = window.bacteriaHitFlash !== 0;
+    bodyMat.color.setHex(on ? 0xdc2626 : 0x040404);
+    wireMat.color.setHex(on ? 0xef4444 : 0x0d0d0d);
+  }
+
   _entityToPlayerVec.subVectors(camera.position, entityGroup.position);
   _entityToPlayerVec.y = 0;
   const distToPlayer = _entityToPlayerVec.length();
@@ -557,6 +573,7 @@ function updateEntityAI(dt) {
     if (typeof playBeep === 'function') playBeep(95, 0.3, 0.22);
     if (typeof showToast === 'function') 
     reduceSanity(35);
+
     return false;
   }
 

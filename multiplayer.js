@@ -769,25 +769,51 @@
         peers: Array.from(window.mpState.connections.keys())
       });
 
-      if (isEntryHost) {
+           if (isEntryHost) {
+        const mapDrops = (typeof worldPickups !== 'undefined' ? worldPickups : [])
+          .filter(p => !p.picked && p.mesh)
+          .map(p => ({
+            itemId: p.itemId,
+            x: Number(p.mesh.position.x.toFixed(2)),
+            y: Number(p.mesh.position.y.toFixed(2)),
+            z: Number(p.mesh.position.z.toFixed(2)),
+            dropUid: p.dropUid || '',
+            isFixedRespawn: !!p.isFixedRespawn
+          }));
         conn.send({
           type: 'WORLD_INIT',
           level: typeof currentLevel !== 'undefined' ? currentLevel : 0,
           mazeSeed: window.mpState.mazeSeed,
           hostPos: { x: camera.position.x, z: camera.position.z },
           doorsOpen: typeof manilaDoors !== 'undefined' ? manilaDoors.map(d => d.open) : [],
-          pickedIndices: typeof worldPickups !== 'undefined' ? worldPickups.map(p => !!p.picked) : []
+          pickedIndices: typeof worldPickups !== 'undefined' ? worldPickups.map(p => !!p.picked) : [],
+          mapDrops
         });
       }
     });
 
     conn.on('data', msg => handleNetworkMessage(remoteId, msg));
 
-    conn.on('close', () => {
+       conn.on('close', () => {
       window.mpState.connections.delete(remoteId);
       removeRemotePlayerAvatar(remoteId);
       checkAllTeamWiped();
+
+      const code = window.mpState.roomCode;
+      if (window.mpState.mode !== 'solo' && code && window.mpState.peer && window.mpState.peer.id !== 'BR3D_' + code) {
+        const aliveIds = [window.mpState.peer.id, ...Array.from(window.mpState.connections.keys())].sort();
+        if (aliveIds[0] === window.mpState.peer.id && !window._hostRelayPeer) {
+          setTimeout(() => {
+            try {
+              const relayPeer = new Peer('BR3D_' + code, PEER_CONFIG);
+              window._hostRelayPeer = relayPeer;
+              relayPeer.on('connection', incomingConn => setupMeshConnection(incomingConn, true));
+            } catch (e) {}
+          }, 900);
+        }
+      }
     });
+
 
     conn.on('error', () => {
       window.mpState.connections.delete(remoteId);
@@ -925,6 +951,19 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
           }
         });
       }
+            if (Array.isArray(msg.mapDrops) && typeof worldPickups !== 'undefined' && typeof scene !== 'undefined') {
+        msg.mapDrops.forEach(d => {
+          if (d.dropUid && worldPickups.some(p => p.dropUid === d.dropUid)) return;
+          if (d.isFixedRespawn && worldPickups.some(p => p.isFixedRespawn && p.itemId === d.itemId)) return;
+          const def = (typeof ITEM_DEFS !== 'undefined' && ITEM_DEFS[d.itemId]) || { name: d.itemId, size: 1 };
+          const mesh = (window.PropModels && typeof window.PropModels.createDropItemModel === 'function')
+            ? window.PropModels.createDropItemModel(d.itemId)
+            : new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.22), new THREE.MeshStandardMaterial({ color: 0xd4be6a }));
+          mesh.position.set(d.x, d.y, d.z);
+          scene.add(mesh);
+          worldPickups.push({ itemId: d.itemId, label: `${def.name} (${def.size}格)`, mesh, picked: false, dropUid: d.dropUid, isFixedRespawn: !!d.isFixedRespawn });
+        });
+      }
       updateRoomHudBadge();
       if (typeof showToast === 'function') showToast(`已接入全互联房间 [${window.mpState.roomCode}]！`);
       return;
@@ -945,8 +984,8 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       return;
     }
 
-    if (msg.type === 'ENTITY_SYNC') {
-      if (typeof entityGroup !== 'undefined' && msg.pos) {
+           if (msg.type === 'ENTITY_SYNC') {
+      if (typeof entityGroup !== 'undefined' && msg.pos && typeof currentLevel !== 'undefined' && currentLevel === 1) {
         entityGroup.visible = msg.visible;
         entityGroup.position.set(msg.pos.x, 0, msg.pos.z);
         entityGroup.rotation.y = msg.rotY || 0;
@@ -954,16 +993,32 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       return;
     }
 
+
+
     if (msg.type === 'WORLD_EVENT') {
       if (msg.event === 'TOGGLE_DOOR' && typeof manilaDoors !== 'undefined' && manilaDoors[msg.doorIdx]) {
         manilaDoors[msg.doorIdx].open = msg.open;
-      } else if (msg.event === 'PICKUP_ITEM' && typeof worldPickups !== 'undefined' && worldPickups[msg.pickupIdx]) {
-        const p = worldPickups[msg.pickupIdx];
-        if (!p.picked) {
+      } else if (msg.event === 'PICKUP_ITEM' && typeof worldPickups !== 'undefined') {
+        const p = (msg.dropUid && worldPickups.find(it => it.dropUid === msg.dropUid)) || worldPickups[msg.pickupIdx];
+        if (p && !p.picked) {
           p.picked = true;
           scene.remove(p.mesh);
         }
+      } else if (msg.event === 'SPAWN_DROP' && typeof worldPickups !== 'undefined' && typeof scene !== 'undefined') {
+        if (msg.dropUid && worldPickups.some(it => it.dropUid === msg.dropUid)) return;
+        const def = (typeof ITEM_DEFS !== 'undefined' && ITEM_DEFS[msg.itemId]) || { name: msg.itemId, size: 1 };
+        const mesh = (window.PropModels && typeof window.PropModels.createDropItemModel === 'function')
+          ? window.PropModels.createDropItemModel(msg.itemId)
+          : new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.22), new THREE.MeshStandardMaterial({ color: 0xd4be6a }));
+        mesh.position.set(msg.x, msg.y, msg.z);
+        scene.add(mesh);
+        worldPickups.push({ itemId: msg.itemId, label: `${def.name} (${def.size}格)`, mesh, picked: false, dropUid: msg.dropUid });
       }
+      return;
+    }
+
+    if (msg.type === 'L1_ENTITIES_SYNC' && typeof window.applyL1EntitiesSync === 'function') {
+      window.applyL1EntitiesSync(msg.list);
       return;
     }
 

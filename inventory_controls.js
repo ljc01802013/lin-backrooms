@@ -42,9 +42,11 @@ function triggerInteraction() {
       p.picked = true;
       scene.remove(p.mesh);
       window.hoveredPickup = null;
-      if (pIdx !== -1 && typeof window.broadcastWorldEvent === 'function') {
-        window.broadcastWorldEvent('PICKUP_ITEM', { pickupIdx: pIdx });
-      }
+      if (typeof window.broadcastWorldEvent === 'function') {
+        window.broadcastWorldEvent('PICKUP_ITEM', { pickupIdx: pIdx, dropUid: p.dropUid || '' });
+      }    
+      if (typeof window.saveGroundDropsData === 'function') window.saveGroundDropsData();
+
       playBeep(660, 0.12, 0.12);
       showToast('已装备【流浪者背包】，解锁 10 格存储空间！');
       if (isInventoryOpen) renderInventoryUI();
@@ -53,9 +55,10 @@ function triggerInteraction() {
       p.picked = true;
       scene.remove(p.mesh);
       window.hoveredPickup = null;
-      if (pIdx !== -1 && typeof window.broadcastWorldEvent === 'function') {
-        window.broadcastWorldEvent('PICKUP_ITEM', { pickupIdx: pIdx });
+           if (typeof window.broadcastWorldEvent === 'function') {
+        window.broadcastWorldEvent('PICKUP_ITEM', { pickupIdx: pIdx, dropUid: p.dropUid || '' });
       }
+      if (typeof window.saveGroundDropsData === 'function') window.saveGroundDropsData();
       playBeep(580, 0.1, 0.1);
       if (p.itemId === 'flashlight' && !flashlightOn) {
         toggleFlashlight();
@@ -131,6 +134,7 @@ window.addEventListener('keydown', e => {
   keys[e.code] = true;
   if (e.code === 'KeyV' && isPlaying) toggleEntityTransform();
   if (e.code === 'KeyF' && isPlaying) useActiveHandItem();
+  if (e.code === 'KeyR' && isPlaying && typeof window.triggerMeleeAttack === 'function') window.triggerMeleeAttack();
   if (e.code === 'KeyE') {
     triggerInteraction();
     return;
@@ -163,10 +167,16 @@ document.addEventListener('mousemove', e => {
 });
 
 renderer.domElement.addEventListener('click', () => {
-  if (isPlaying && renderer.domElement.requestPointerLock) {
-    try { renderer.domElement.requestPointerLock(); } catch (e) {}
+  if (!isPlaying) return;
+  if (document.pointerLockElement !== renderer.domElement) {
+    if (renderer.domElement.requestPointerLock) {
+      try { renderer.domElement.requestPointerLock(); } catch (e) {}
+    }
+  } else if (typeof window.triggerMeleeAttack === 'function') {
+    window.triggerMeleeAttack();
   }
 });
+
 
 // === 移动端虚拟摇杆 + 右半屏滑屏转视角 + 点击切换冲刺 ===
 const joystickZone = document.getElementById('joystick-zone');
@@ -291,16 +301,21 @@ function useActiveHandItem() {
     return;
   }
 
+
+
   if (item.id === 'flashlight') {
     toggleFlashlight();
-  } else if (item.id === 'almond_water') {
-    playerGear.hands[activeHandIndex] = null;
+   } else if (item.id === 'almond_water') {
+    playerGear.hands[activeHandIndex] = { ...ITEM_DEFS.empty_bottle };
+    if (typeof window.triggerDrinkBottleAnim === 'function') window.triggerDrinkBottleAnim(activeHandIndex);
     if (typeof thirst !== 'undefined') thirst = Math.min(100, thirst + 35);
     if (typeof sanity !== 'undefined') sanity = Math.min(100, sanity + 15);
     if (typeof updateSanityUI === 'function') updateSanityUI();
-    playBeep(620, 0.15, 0.12);
-    showToast('饮用了【杏仁水】：口渴 +35，理智 +15 SAN');
+    playBeep(440, 0.12, 0.14);
+    setTimeout(() => playBeep(580, 0.15, 0.14), 180);
+    showToast('饮用了【杏仁水】：口渴 +35，理智 +15 SAN（获得空玻璃瓶）');
     syncAllGearUI();
+
   } else if (item.id === 'ration') {
     playerGear.hands[activeHandIndex] = null;
     if (typeof hunger !== 'undefined') hunger = Math.min(100, hunger + 40);
@@ -327,9 +342,16 @@ function updateMobileActionBtn() {
   }
   const item = (typeof playerGear !== 'undefined') ? playerGear.hands[activeHandIndex] : null;
   if (!item) {
-    btnLight.style.display = 'none';
+    btnLight.innerText = '出拳';
+    btnLight.style.display = 'flex';
     return;
   }
+  if (item.id === 'crowbar' || item.id === 'serrated_blade') {
+    btnLight.innerText = '挥砍';
+    btnLight.style.display = 'flex';
+    return;
+  }
+
   const labelMap = {
     flashlight: '手电',
     almond_water: '饮用',
@@ -386,7 +408,8 @@ window.toggleVirtualControls = function() {
 const ITEM_DEFS = {
   flashlight:   { id: 'flashlight',   name: '战术手电', size: 2, icon: '🔦', desc: '2格 | 按F或点按钮开关照明' },
   battery:      { id: 'battery',      name: '碱性电池', size: 1, icon: '🔋', desc: '1格 | 恢复手电筒电量' },
-  almond_water: { id: 'almond_water', name: '杏仁水',   size: 2, icon: '🧴', desc: '2格 | 恢复口渴与SAN值' },
+  almond_water: { id: 'almond_water', name: '杏仁水',   size: 2, icon: '🧴', desc: '2格 | 恢复体力并缓解口渴' },
+  empty_bottle: { id: 'empty_bottle', name: '空玻璃瓶', size: 1, icon: '🫙', desc: '1格 | 喝完杏仁水留下的玻璃瓶，可用于收集飞蛾磷粉' },
   bandage:      { id: 'bandage',      name: '无菌绷带', size: 1, icon: '🩹', desc: '1格 | 配合杏仁水救援濒死队友' },
   ration:       { id: 'ration',       name: '皇家口粮', size: 2, icon: '🥫', desc: '2格 | 大幅恢复饥饿值' },
   crowbar:      { id: 'crowbar',      name: '撬棍',     size: 3, icon: '🦯', desc: '3格 | 仅限手持或放入大背包' }
@@ -675,6 +698,53 @@ function renderInventoryUI() {
     }
   }
 }
+function getGroundDropsStorageKey() {
+  const slot = window.activeSaveSlotId || 'default';
+  const user = (window.accountState && window.accountState.username) || 'guest';
+  return `br3d_ground_drops_${user}_${slot}`;
+}
+
+window.saveGroundDropsData = function () {
+  if (typeof worldPickups === 'undefined') return;
+  try {
+    const lv = typeof currentLevel !== 'undefined' ? currentLevel : 0;
+    const raw = localStorage.getItem(getGroundDropsStorageKey());
+    const allSaved = raw ? JSON.parse(raw) : [];
+    const otherLevels = allSaved.filter(d => d.level !== lv);
+    const curDrops = worldPickups
+      .filter(p => !p.picked && !p.isFixedRespawn && p.mesh)
+      .map(p => ({
+        itemId: p.itemId,
+        x: Number(p.mesh.position.x.toFixed(2)),
+        y: Number(p.mesh.position.y.toFixed(2)),
+        z: Number(p.mesh.position.z.toFixed(2)),
+        level: lv,
+        dropUid: p.dropUid || ('saved_' + Math.random().toString(36).slice(2, 9))
+      }));
+    localStorage.setItem(getGroundDropsStorageKey(), JSON.stringify([...otherLevels, ...curDrops]));
+  } catch (e) {}
+};
+
+window.restoreGroundDropsData = function () {
+  if (typeof worldPickups === 'undefined' || typeof scene === 'undefined') return;
+  try {
+    const lv = typeof currentLevel !== 'undefined' ? currentLevel : 0;
+    const raw = localStorage.getItem(getGroundDropsStorageKey());
+    if (!raw) return;
+    const list = JSON.parse(raw).filter(d => d.level === lv);
+    for (const d of list) {
+      if (worldPickups.some(p => !p.picked && p.dropUid === d.dropUid)) continue;
+      const def = (typeof ITEM_DEFS !== 'undefined' && ITEM_DEFS[d.itemId]) || { name: d.itemId, size: 1 };
+      const mesh = (window.PropModels && typeof window.PropModels.createDropItemModel === 'function')
+        ? window.PropModels.createDropItemModel(d.itemId)
+        : new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.22), new THREE.MeshStandardMaterial({ color: 0xd4be6a }));
+      mesh.position.set(d.x, d.y, d.z);
+      scene.add(mesh);
+      worldPickups.push({ itemId: d.itemId, label: `${def.name} (${def.size}格)`, mesh, picked: false, dropUid: d.dropUid });
+    }
+  } catch (e) {}
+};
+
 
 // 按 G 键或点击按钮丢弃物品，并在玩家脚前真实生成可重新拾取的 3D 掉落物
 window.dropCurrentOrSelectedItem = function () {
@@ -717,14 +787,20 @@ window.dropCurrentOrSelectedItem = function () {
         new THREE.MeshStandardMaterial({ color: 0xd4be6a, roughness: 0.5 })
       );
     }
+      const dropUid = 'drop_' + Date.now() + '_' + Math.floor(Math.random() * 9999);
     mesh.position.set(dropX, 0.16, dropZ);
     scene.add(mesh);
-    worldPickups.push({ itemId: item.id, label: `${item.name} (${item.size}格)`, mesh, picked: false });
+    worldPickups.push({ itemId: item.id, label: `${item.name} (${item.size}格)`, mesh, picked: false, dropUid });
+        if (typeof window.broadcastWorldEvent === 'function') {
+      window.broadcastWorldEvent('SPAWN_DROP', { itemId: item.id, x: dropX, y: 0.16, z: dropZ, dropUid });
+    }
   }
+  if (typeof window.saveGroundDropsData === 'function') window.saveGroundDropsData();
 
-  if (typeof playBeep === 'function') playBeep(280, 0.08, 0.12);
+   if (typeof playBeep === 'function') playBeep(280, 0.08, 0.12);
   syncAllGearUI();
   if (typeof window.savePersonalData === 'function') window.savePersonalData();
+
 };
 
 window.toggleInventory = function(forceState) {

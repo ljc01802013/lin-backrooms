@@ -58,6 +58,144 @@
     return true;
   }
 
+    window.openCorpseInspectModal = function (ent, entIdx) {
+    if (document.pointerLockElement) try { document.exitPointerLock(); } catch (e) {}
+    if (!ent.lootNodes) {
+      if (ent.kind === 'moth') ent.lootNodes = [{ id: 'moth_dust', name: '✨ 翅翼微光磷粉', needBottle: true, taken: !!ent.looted, pos: [0.35, 0.08, 0.1] }];
+      else if (ent.kind === 'hound') ent.lootNodes = [
+        { id: 'beast_core', name: '🔮 胸腔猎犬兽核', needBottle: false, taken: !!ent.looted, pos: [0, 0.35, 0.15] },
+        { id: 'hound_tooth', name: '🦷 颚部锯齿犬齿', needBottle: false, taken: !!ent.looted, pos: [0, 0.42, 0.55] }
+      ];
+      else ent.lootNodes = [];
+    }
+
+    const titleMap = { moth: '🦋 1级·死亡飞蛾 标本检视', hound: '🐺 2级·猎犬 标本检视', bacteria: '🦠 4级·细菌 残骸检视' };
+    modal.innerHTML = `
+      <div class="bench-box" style="max-width:460px;">
+        <div style="display:flex; justify-content:space-between; border-bottom:1px solid #444; padding-bottom:8px; margin-bottom:10px;">
+          <strong style="color:#ffd954;">🔍 ${titleMap[ent.kind] || '实体尸体检视'}</strong>
+          <button id="close-inspect-btn" style="background:none; border:none; color:#aaa; font-size:16px; cursor:pointer;">✖</button>
+        </div>
+        <div style="font-size:11.5px; color:#b8b094; margin-bottom:8px;">按住鼠标左键或手指拖拽可 360° 旋转查看实体各面 · 发光点为可提取微光材料</div>
+        <canvas id="corpse-inspect-canvas" width="416" height="220" style="width:100%; height:220px; background:radial-gradient(circle, #22261c 0%, #0d0f0b 100%); border:1px solid #5c7349; border-radius:4px; cursor:grab; touch-action:none;"></canvas>
+        <div id="corpse-loot-list" style="margin-top:10px;"></div>
+      </div>`;
+    modal.style.display = 'flex';
+
+    const canvas = modal.querySelector('#corpse-inspect-canvas');
+    const iRenderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true });
+    iRenderer.setSize(416, 220, false);
+    const iScene = new THREE.Scene();
+    const iCam = new THREE.PerspectiveCamera(45, 416 / 220, 0.1, 20);
+    iCam.position.set(0, 0.9, 2.3);
+    iCam.lookAt(0, 0.25, 0);
+    iScene.add(new THREE.AmbientLight(0xffffff, 1.1));
+    const dirL = new THREE.DirectionalLight(0xfff2cc, 1.2);
+    dirL.position.set(2, 4, 3);
+    iScene.add(dirL);
+
+    const previewGroup = new THREE.Group();
+    if (ent.kind === 'moth' && window.EntityModels) {
+      const m = window.EntityModels.createDeathMoth();
+      m.mesh.scale.setScalar(1.35);
+      previewGroup.add(m.mesh);
+    } else if (ent.kind === 'hound' && window.EntityModels) {
+      const h = window.EntityModels.createHound();
+      h.mesh.scale.setScalar(1.1);
+      previewGroup.add(h.mesh);
+    } else {
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.3, 6), new THREE.MeshBasicMaterial({ color: 0x111111, wireframe: true }));
+      b.position.y = 0.3;
+      previewGroup.add(b);
+    }
+
+    const glowOrbs = [];
+    ent.lootNodes.forEach(node => {
+      if (node.taken) return;
+      const orb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.085, 8, 8),
+        new THREE.MeshBasicMaterial({ color: node.needBottle ? 0xffe866 : 0xd88cff })
+      );
+      orb.position.set(node.pos[0], node.pos[1], node.pos[2]);
+      previewGroup.add(orb);
+      glowOrbs.push(orb);
+    });
+    iScene.add(previewGroup);
+
+    let dragging = false, lastX = 0, lastY = 0, animId = 0;
+    const onDown = (ev) => { dragging = true; const p = ev.touches ? ev.touches[0] : ev; lastX = p.clientX; lastY = p.clientY; };
+    const onMove = (ev) => {
+      if (!dragging) return;
+      const p = ev.touches ? ev.touches[0] : ev;
+      previewGroup.rotation.y += (p.clientX - lastX) * 0.015;
+      previewGroup.rotation.x = Math.max(-1.1, Math.min(1.1, previewGroup.rotation.x + (p.clientY - lastY) * 0.012));
+      lastX = p.clientX; lastY = p.clientY;
+    };
+    const onUp = () => { dragging = false; };
+    canvas.addEventListener('mousedown', onDown); window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
+    canvas.addEventListener('touchstart', onDown, { passive: true }); canvas.addEventListener('touchmove', onMove, { passive: true }); canvas.addEventListener('touchend', onUp);
+
+    const renderLootButtons = () => {
+      const listEl = modal.querySelector('#corpse-loot-list');
+      if (ent.lootNodes.length === 0) {
+        listEl.innerHTML = '<div style="font-size:12px; color:#888; text-align:center; padding:8px;">该实体残骸暂无可提取的稳定材料。</div>';
+        return;
+      }
+      listEl.innerHTML = ent.lootNodes.map((n, idx) => `
+        <div class="bench-recipe">
+          <div>
+            <div style="color:#ffe885; font-weight:bold;">${n.name}</div>
+            <div style="font-size:11px; color:#aaa;">${n.needBottle ? '需消耗 1 个【空玻璃瓶】收集' : '可直接提取至背包'}</div>
+          </div>
+          <button class="bench-btn" data-lidx="${idx}" ${n.taken ? 'disabled style="opacity:0.45;"' : ''}>${n.taken ? '已提取' : '提取'}</button>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('button[data-lidx]').forEach(btn => {
+        btn.onclick = () => {
+          const node = ent.lootNodes[Number(btn.dataset.lidx)];
+          if (!node || node.taken) return;
+          if (node.needBottle && !consumeItems({ empty_bottle: 1 })) {
+            if (typeof showToast === 'function') showToast('无法提取：收集飞蛾磷粉需要【空玻璃瓶】（喝完杏仁水可获得）！');
+            return;
+          }
+          if (typeof tryPickupItem === 'function' && tryPickupItem(node.id)) {
+            node.taken = true;
+            if (ent.lootNodes.every(x => x.taken)) {
+              ent.looted = true;
+              if (entIdx !== -1 && typeof window.broadcastWorldEvent === 'function') {
+                window.broadcastWorldEvent('LOOT_CORPSE', { entIdx });
+              }
+            }
+            if (typeof playBeep === 'function') playBeep(580, 0.14, 0.16);
+            renderLootButtons();
+          } else if (node.needBottle && typeof tryPickupItem === 'function') {
+            tryPickupItem('empty_bottle');
+          }
+        };
+      });
+    };
+    renderLootButtons();
+
+    const loop = () => {
+      if (modal.style.display === 'none') { iRenderer.dispose(); return; }
+      const s = 1 + Math.sin(performance.now() * 0.008) * 0.25;
+      glowOrbs.forEach(o => o.scale.setScalar(s));
+      iRenderer.render(iScene, iCam);
+      animId = requestAnimationFrame(loop);
+    };
+    loop();
+
+    modal.querySelector('#close-inspect-btn').onclick = () => {
+      cancelAnimationFrame(animId);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      iRenderer.dispose();
+      modal.style.display = 'none';
+    };
+  };
+
+
   window.openLevel1BenchModal = function (type) {
     registerNewItems();
     if (document.pointerLockElement) try { document.exitPointerLock(); } catch (e) {}
@@ -100,15 +238,23 @@
   };
   const l1Benches = [], l1Props = [], l1Entities = [], l1LootDrops = [];
 
-  function spawnDrop(itemId, x, z) {
+  function spawnDrop(itemId, x, z, fromNet = false) {
     registerNewItems();
     const def = ITEM_DEFS[itemId];
     if (!def || !window.PropModels) return;
+    const dropUid = 'l1drop_' + Date.now() + '_' + Math.floor(Math.random() * 9999);
     const mesh = window.PropModels.createDropItemModel(itemId);
     mesh.position.set(x, 0.55, z);
     scene.add(mesh);
-    l1LootDrops.push({ itemId, label: `${def.name} (${def.size}格)`, mesh, picked: false });
+    l1LootDrops.push({ itemId, label: `${def.name} (${def.size}格)`, mesh, picked: false, dropUid });
+    if (typeof worldPickups !== 'undefined') {
+      worldPickups.push({ itemId, label: `${def.name} (${def.size}格)`, mesh, picked: false, dropUid });
+    }
+    if (!fromNet && typeof window.broadcastWorldEvent === 'function') {
+      window.broadcastWorldEvent('SPAWN_DROP', { itemId, x, y: 0.55, z, dropUid });
+    }
   }
+
 
   window.initLevel1EntitiesAndBenches = function () {
     [...l1Benches, ...l1Props, ...l1Entities, ...l1LootDrops].forEach(o => scene.remove(o.mesh || o));
@@ -140,7 +286,17 @@
       window.customObstacleBoxes.push({ level: 1, x: rx * cs, z: rz * cs, halfW: rot ? 0.45 : 1.0, halfD: rot ? 1.0 : 0.45 });
     });
 
-    spawnDrop('crowbar', 3.6 * cs, 3.6 * cs);
+    const alreadyHasFixedCrowbar = typeof worldPickups !== 'undefined' && worldPickups.some(p => !p.picked && p.isFixedRespawn && p.itemId === 'crowbar');
+    if (!alreadyHasFixedCrowbar) {
+      spawnDrop('crowbar', 3.6 * cs, 3.6 * cs);
+      const lastDrop = l1LootDrops[l1LootDrops.length - 1];
+      if (lastDrop) lastDrop.isFixedRespawn = true;
+      if (typeof worldPickups !== 'undefined' && worldPickups.length !== 0) {
+        worldPickups[worldPickups.length - 1].isFixedRespawn = true;
+      }
+    }
+    if (typeof window.restoreGroundDropsData === 'function') window.restoreGroundDropsData();
+
 
     // 3. 投放 1 级飞蛾与 2 级猎犬（调用 entity_manager.js）
     [[5, 3], [9, 7], [4, 11]].forEach(([mx, mz]) => {
@@ -152,6 +308,7 @@
 
     [[7, 5], [11, 11]].forEach(([hx, hz]) => {
       const h = window.EntityModels.createHound();
+      h.mesh.rotation.order = 'YXZ';
       h.mesh.position.set(hx * cs, 0, hz * cs);
       scene.add(h.mesh);
       l1Entities.push({ kind: 'hound', ...h, hp: 65, stareTime: 0, enraged: false, blindTimer: 0, attackCooldown: 0, wanderAngle: Math.random() * 6 });
@@ -164,18 +321,69 @@
   window.updateLevel1EntitiesTick = function (dt, nowSec) {
     if (typeof currentLevel === 'undefined' || currentLevel !== 1) return;
     l1Benches.forEach(b => { if (b.orb) b.orb.rotation.y += dt * 1.8; if (b.ring) b.ring.rotation.z -= dt * 2.2; });
-    l1LootDrops.forEach((d, idx) => {
-      if (!d.picked) {
-        d.mesh.position.y = 0.55 + Math.sin(nowSec * 2.8 + idx) * 0.07;
+       const allFloatDrops = typeof worldPickups !== 'undefined' ? worldPickups : l1LootDrops;
+    allFloatDrops.forEach((d, idx) => {
+      if (!d.picked && d.mesh) {
+        d.mesh.position.y = 0.45 + Math.sin(nowSec * 2.8 + idx) * 0.07;
         d.mesh.rotation.y += dt * 1.8;
       }
     });
     if (window.fusionTraits.glimmerSense && typeof ambientLight !== 'undefined') ambientLight.intensity = Math.max(ambientLight.intensity, 0.48);
 
-    camera.getWorldDirection(_camFwd); _camFwd.y = 0; _camFwd.normalize();
+      const isHost = !window.mpState || window.mpState.mode === 'solo' || !window.mpState.peer ||
+      ([window.mpState.peer.id, ...Array.from(window.mpState.connections.keys())].sort()[0] === window.mpState.peer.id);
 
-    for (const ent of l1Entities) {
+    if (!isHost) {
+      for (const ent of l1Entities) {
+        if (!ent.mesh.visible) continue;
+        if (ent.kind === 'moth') {
+          ent.phase += dt * 28;
+          ent.wingL.rotation.z = Math.sin(ent.phase) * 0.72;
+          ent.wingR.rotation.z = -Math.sin(ent.phase) * 0.72;
+        } else if (ent.kind === 'hound') {
+          ent.legs.forEach((leg, idx) => { leg.rotation.x = Math.sin(nowSec * 14 + idx * Math.PI) * 0.55; });
+        }
+      }
+      return;
+    }
+    camera.getWorldDirection(_camFwd); _camFwd.y = 0; _camFwd.normalize();
+       for (const ent of l1Entities) {
+      if (!ent.mesh.visible || ent.hp <= 0) continue;
+            // 受击瞬间材质红闪 + 残血濒死微颤可视化
+      if (ent.hitFlashTimer > 0) {
+        ent.hitFlashTimer = Math.max(0, ent.hitFlashTimer - dt);
+        const flashOn = ent.hitFlashTimer > 0;
+        ent.mesh.traverse(c => {
+          if (c.isMesh && c.material && c.material.emissive) {
+            c.material.emissive.setHex(flashOn ? 0xdc2626 : 0x000000);
+            c.material.emissiveIntensity = flashOn ? 0.95 : 0;
+          }
+        });
+      }
+      if ((ent.kind === 'hound' && ent.hp < 28) || (ent.kind === 'moth' && ent.hp < 12)) {
+        ent.mesh.rotation.z = Math.sin(nowSec * 42) * 0.08;
+      } else {
+        ent.mesh.rotation.z = 0;
+      }
+
       if (ent.blindTimer > 0) { ent.blindTimer = Math.max(0, ent.blindTimer - dt); continue; }
+            // 平滑受击惯性滑退 + 躯干后仰 + 踉跄踏步动画
+      if (ent.knockTimer > 0) {
+        ent.knockTimer = Math.max(0, ent.knockTimer - dt);
+        const ratio = ent.knockTimer / 0.13; // 从 1 平滑衰减到 0
+        const nx = ent.mesh.position.x + ent.knockVx * ratio * dt;
+        const nz = ent.mesh.position.z + ent.knockVz * ratio * dt;
+        if (typeof checkWallCollision !== 'function' || !checkWallCollision(nx, ent.mesh.position.z)) ent.mesh.position.x = nx;
+        if (typeof checkWallCollision !== 'function' || !checkWallCollision(ent.mesh.position.x, nz)) ent.mesh.position.z = nz;
+        ent.mesh.lookAt(camera.position.x, ent.mesh.position.y, camera.position.z);
+        ent.mesh.rotation.x = -0.32 * ratio; // 沿自身正前方笔直仰头后退
+        if (ent.legs) {
+          ent.legs.forEach((leg, idx) => { leg.rotation.x = Math.sin(nowSec * 36 + idx * Math.PI) * 0.65 * ratio; });
+        }
+        continue;
+      }
+
+
       const dx = camera.position.x - ent.mesh.position.x, dz = camera.position.z - ent.mesh.position.z;
       const dist = Math.hypot(dx, dz) || 0.001;
 
@@ -279,7 +487,7 @@
             ent.mesh.rotation.x = 0;
             const hitDist = Math.hypot(camera.position.x - ent.mesh.position.x, camera.position.z - ent.mesh.position.z);
             if (hitDist < 1.55) {
-              playerL1Hp -= 55;
+              playerL1Hp -= 27;
               if (typeof sanity !== 'undefined') { sanity = Math.max(0, sanity - 25); if (typeof updateSanityUI === 'function') updateSanityUI(); }
               if (typeof playBeep === 'function') playBeep(95, 0.35, 0.25);
               if (playerL1Hp <= 0) {
@@ -310,27 +518,52 @@
           else { ent.mesh.lookAt(camera.position.x, 0, camera.position.z); continue; }
         }
 
-        // 4. 追击与巡逻（完全采用老版细菌 BFS 迷宫绕障寻路 getEntityNextStep）
+        // 4. 追击与巡逻（带防穿模距离保护 + 贴身撕咬/中距飞扑双段攻击）
         const chaseRange = (typeof flashlightOn !== 'undefined' && flashlightOn) ? 18 : 11;
         let targetX = camera.position.x, targetZ = camera.position.z;
         let moveSpd = 2.1;
 
         if (ent.enraged || dist < chaseRange) {
-          // 距离玩家很近（<= 3.8m）且冷却完毕 -> 发动腾空飞扑！
-          if (dist <= 3.8 && ent.attackCooldown <= 0) {
-            ent.pounceTimer = 0.38;
-            ent.attackCooldown = 2.6;
-            const pounceSpeed = 11.5;
-            ent.pounceVx = (dx / dist) * pounceSpeed;
-            ent.pounceVz = (dz / dist) * pounceSpeed;
-            ent.mesh.lookAt(camera.position.x, 0, camera.position.z);
-            if (typeof playBeep === 'function') playBeep(160, 0.18, 0.2);
+          ent.mesh.lookAt(camera.position.x, 0, camera.position.z);
+
+          // 攻击冷却完毕：太近(<1.55m)直接撕咬，1.55m~4.0m 腾空飞扑
+          if (ent.attackCooldown <= 0) {
+            if (dist < 1.55) {
+              ent.attackCooldown = 1.6;
+              playerL1Hp -= 16;
+              if (typeof sanity !== 'undefined') { sanity = Math.max(0, sanity - 15); if (typeof updateSanityUI === 'function') updateSanityUI(); }
+              if (typeof playBeep === 'function') playBeep(105, 0.25, 0.24);
+              if (playerL1Hp <= 0) {
+                playerL1Hp = 100;
+                if (window.mpState && window.mpState.mode !== 'solo' && typeof window.enterDownedState === 'function') window.enterDownedState();
+                else if (typeof endGame === 'function') endGame(false);
+                return;
+              }
+              showToast(`🩸 被猎犬近身撕咬！（剩余生命 ${playerL1Hp}%）`);
+              continue;
+            } else if (dist <= 4.0) {
+              ent.pounceTimer = 0.38;
+              ent.attackCooldown = 2.6;
+              const pounceSpeed = 11.5;
+              ent.pounceVx = (dx / dist) * pounceSpeed;
+              ent.pounceVz = (dz / dist) * pounceSpeed;
+              if (typeof playBeep === 'function') playBeep(160, 0.18, 0.2);
+              continue;
+            }
+          }
+
+          // 防止猎犬与玩家模型重合叠在一起（保持 1.15m 最小间隔，太近则微微后退蓄力）
+          if (dist < 1.15) {
+            const bx = ent.mesh.position.x - (dx / dist) * 2.2 * dt;
+            const bz = ent.mesh.position.z - (dz / dist) * 2.2 * dt;
+            if (typeof checkWallCollision !== 'function' || !checkWallCollision(bx, ent.mesh.position.z)) ent.mesh.position.x = bx;
+            if (typeof checkWallCollision !== 'function' || !checkWallCollision(ent.mesh.position.x, bz)) ent.mesh.position.z = bz;
             continue;
           }
+
           moveSpd = ent.enraged ? 5.8 : 3.5;
           ent.patrolPt = { x: camera.position.x, z: camera.position.z };
         } else {
-          // 脱战随机巡逻
           if (!ent.patrolPt || Math.hypot(ent.patrolPt.x - ent.mesh.position.x, ent.patrolPt.z - ent.mesh.position.z) < 1.2) {
             ent.patrolPt = typeof pickRandomPatrolPoint === 'function' ? pickRandomPatrolPoint() : { x: ent.mesh.position.x, z: ent.mesh.position.z };
           }
@@ -354,20 +587,137 @@
         }
       }
     }
+
+    if (window.mpState && window.mpState.mode !== 'solo' && typeof window.broadcastToMesh === 'function') {
+      window._l1SyncTimer = (window._l1SyncTimer || 0) + dt;
+      if (window._l1SyncTimer >= 0.1) {
+        window._l1SyncTimer = 0;
+        window.broadcastToMesh({
+          type: 'L1_ENTITIES_SYNC',
+          list: l1Entities.map(e => ({
+            dead: e.hp <= 0 || !e.mesh.visible,
+            hp: e.hp,
+            enraged: !!e.enraged,
+            x: Number(e.mesh.position.x.toFixed(2)),
+            y: Number(e.mesh.position.y.toFixed(2)),
+            z: Number(e.mesh.position.z.toFixed(2)),
+            ry: Number(e.mesh.rotation.y.toFixed(2))
+          }))
+        });
+      }
+    }
   };
 
 
-    window.getLevel1SmallEntities = () => l1Entities.filter(e => e.kind === 'hound');
+  window.applyL1EntitiesSync = function (list) {
+    if (!Array.isArray(list)) return;
+    for (let i = 0; i < l1Entities.length; i++) {
+      const ent = l1Entities[i];
+      const snap = list[i];
+      if (!snap || snap.dead) {
+        ent.mesh.visible = false;
+        ent.hp = 0;
+        continue;
+      }
+      ent.mesh.visible = true;
+      ent.hp = snap.hp;
+      ent.enraged = !!snap.enraged;
+      ent.mesh.position.x += (snap.x - ent.mesh.position.x) * 0.45;
+      ent.mesh.position.y += (snap.y - ent.mesh.position.y) * 0.45;
+      ent.mesh.position.z += (snap.z - ent.mesh.position.z) * 0.45;
+      ent.mesh.rotation.y = snap.ry;
+    }
+  };
+
+  window.getLevel1SmallEntities = () => l1Entities.filter(e => e.kind === 'hound');
   window.damageLevel1Entity = (ent, dmg) => damageEntity(ent, dmg);
-  function damageEntity(ent, dmg) {
+     window.performMeleeHitCheck = function (dmg, isWeapon) {
+    if (typeof currentLevel === 'undefined' || currentLevel !== 1) return;
+    const range = isWeapon ? 3.1 : 2.3;
+    for (const e of l1Entities) {
+      if (e.mesh.visible && e.hp !== 0 && Math.min(Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z), range) !== range) {
+        damageEntity(e, dmg, isWeapon);
+        return;
+      }
+    }
+    if (typeof entityGroup !== 'undefined' && entityGroup.visible && (window.bacteriaHp || 0) !== 0) {
+      const bdx = entityGroup.position.x - camera.position.x;
+      const bdz = entityGroup.position.z - camera.position.z;
+      const bdist = Math.hypot(bdx, bdz);
+      if (Math.min(bdist, range + 0.4) !== range + 0.4) {
+        window.bacteriaHp = Math.max(0, (window.bacteriaHp || 140) - dmg);
+        window.bacteriaHitFlash = 0.14;
+        const kx = entityGroup.position.x + (bdx / (bdist || 1)) * (isWeapon ? 0.35 : 0.2);
+        const kz = entityGroup.position.z + (bdz / (bdist || 1)) * (isWeapon ? 0.35 : 0.2);
+        if (typeof checkWallCollision !== 'function' || !checkWallCollision(kx, entityGroup.position.z)) entityGroup.position.x = kx;
+        if (typeof checkWallCollision !== 'function' || !checkWallCollision(entityGroup.position.x, kz)) entityGroup.position.z = kz;
+        triggerCrosshairHitFeedback(isWeapon);
+        if (window.bacteriaHp === 0) {
+          entityGroup.visible = false;
+          if (typeof showToast === 'function') showToast('💀 已击杀【4级·凶险级】细菌！');
+        }
+      }
+    }
+  };
+
+    function triggerCrosshairHitFeedback(isWeapon) {
+    const ch = document.getElementById('crosshair');
+    if (ch) {
+      ch.style.transform = 'translate(-50%, -50%) scale(2.6)';
+      ch.style.background = '#ff3b3b';
+      ch.style.boxShadow = '0 0 8px #ff2222';
+      clearTimeout(ch._hitT);
+      ch._hitT = setTimeout(() => {
+        ch.style.transform = 'translate(-50%, -50%) scale(1)';
+        ch.style.background = 'rgba(255, 255, 220, 0.45)';
+        ch.style.boxShadow = 'none';
+      }, 140);
+    }
+    if (typeof playBeep === 'function') playBeep(isWeapon ? 88 : 115, 0.11, 0.28);
+  }
+
+  function damageEntity(ent, dmg, isWeapon = false) {
+    if (!ent.mesh.visible || ent.hp <= 0) return;
     ent.hp -= dmg;
-    if (ent.hp <= 0) {
-      l1Entities.splice(l1Entities.indexOf(ent), 1);
-      scene.remove(ent.mesh);
-      if (ent.kind === 'moth') spawnDrop('moth_dust', ent.mesh.position.x, ent.mesh.position.z);
-      else if (ent.kind === 'hound') { spawnDrop('beast_core', ent.mesh.position.x - 0.25, ent.mesh.position.z); spawnDrop('hound_tooth', ent.mesh.position.x + 0.25, ent.mesh.position.z); }
+    ent.hitFlashTimer = 0.14;
+      ent.stunTimer = Math.max(ent.stunTimer || 0, isWeapon ? 0.12 : 0.08);
+    ent.pounceTimer = 0;
+
+    // 笔直向后退 + 左右小随机偏转角（±18度），0.13秒干脆滑退
+    const baseAngle = Math.atan2(ent.mesh.position.x - camera.position.x, ent.mesh.position.z - camera.position.z);
+    const randAngle = baseAngle + (Math.random() - 0.5) * 0.64;
+    const knockSpeed = isWeapon ? 6.8 : 4.2;
+    ent.knockTimer = 0.13;
+    ent.knockVx = Math.sin(randAngle) * knockSpeed;
+    ent.knockVz = Math.cos(randAngle) * knockSpeed;
+
+
+    triggerCrosshairHitFeedback(isWeapon);
+
+    if (ent.hp === 0 || Math.min(ent.hp, 0) === ent.hp) {
+      ent.hp = 0;
+      ent.isCorpse = true;
+      ent.looted = false;
+      ent.enraged = false;
+      ent.mesh.visible = true;
+      ent.mesh.traverse(c => {
+        if (c.isMesh && c.material && c.material.emissive) {
+          c.material.emissive.setHex(0x000000);
+          c.material.emissiveIntensity = 0;
+        }
+      });
+      if (ent.kind === 'moth') {
+        ent.mesh.position.y = 0.12;
+        ent.mesh.rotation.set(0.35, ent.mesh.rotation.y, 0.55);
+      } else if (ent.kind === 'hound') {
+        ent.mesh.position.y = 0.22;
+        ent.mesh.rotation.set(0, ent.mesh.rotation.y, Math.PI / 2);
+      }
+      if (typeof showToast === 'function') showToast('💀 实体已击杀，靠近按 [E] 检视尸体提取微光材料');
     }
   }
+
+
 
   setInterval(() => {
     registerNewItems();
@@ -381,10 +731,20 @@
       const orig = window.triggerInteraction;
       window.triggerInteraction = function () {
         if (typeof currentLevel !== 'undefined' && currentLevel === 1) {
-          for (const d of l1LootDrops) if (!d.picked && Math.hypot(camera.position.x - d.mesh.position.x, camera.position.z - d.mesh.position.z) < 2.4 && tryPickupItem(d.itemId)) { d.picked = true; scene.remove(d.mesh); return; }
+          for (const d of l1LootDrops) if (!d.picked && Math.hypot(camera.position.x - d.mesh.position.x, camera.position.z - d.mesh.position.z) < 2.4 && tryPickupItem(d.itemId)) { d.picked = true; scene.remove(d.mesh); if (typeof window.broadcastWorldEvent === 'function') window.broadcastWorldEvent('PICKUP_ITEM', { dropUid: d.dropUid }); return; }
           for (const b of l1Benches) if (Math.hypot(camera.position.x - b.mesh.position.x, camera.position.z - b.mesh.position.z) < 2.6) { window.openLevel1BenchModal(b.type); return; }
-          for (const e of l1Entities) if (e.kind === 'moth' && Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z) < 2.5) { damageEntity(e, 20); return; }
-        }
+                    for (let i = 0; i < l1Entities.length; i++) {
+            const e = l1Entities[i];
+            if (e.isCorpse && Math.min(Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z), 2.5) !== 2.5) {
+              if (typeof window.openCorpseInspectModal === 'function') window.openCorpseInspectModal(e, i);
+              return;
+            }
+          }
+          if (typeof entityGroup !== 'undefined' && (window.bacteriaHp || 0) === 0 && Math.min(Math.hypot(camera.position.x - entityGroup.position.x, camera.position.z - entityGroup.position.z), 2.6) !== 2.6) {
+            if (typeof window.openCorpseInspectModal === 'function') window.openCorpseInspectModal({ kind: 'bacteria', isCorpse: true, looted: !!window.bacteriaLooted }, -1);
+            return;
+          }
+         }
         return orig.apply(this, arguments);
       };
       window.triggerInteraction.__l1Patched = true;
@@ -397,11 +757,6 @@
           playerGear.hands[activeHandIndex] = null; syncAllGearUI();
           l1Entities.forEach(e => { if (Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z) < 12) { e.blindTimer = 4.5; e.enraged = false; } });
           showToast('💥 引爆磷粉闪光爆弹！'); return;
-        }
-        if (item && (item.id === 'serrated_blade' || item.id === 'crowbar')) {
-          const dmg = item.id === 'serrated_blade' ? 35 : 18;
-          for (const e of l1Entities) if (Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z) < 3.0) { damageEntity(e, dmg); break; }
-          return;
         }
         return origUse.apply(this, arguments);
       };

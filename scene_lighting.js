@@ -81,28 +81,170 @@ camera.add(fpFlashlightGroup);
 const _flPosOffset = new THREE.Vector3();
 const _flTargetPos = new THREE.Vector3();
 
+// === 第一人称手臂拳头与近战武器（撬棍/锯齿骨刃）动画系统 ===
+const fpMeleePivot = new THREE.Group();
+const fpFistGroup = new THREE.Group();
+const fistSkinMat = new THREE.MeshStandardMaterial({ color: 0xc2b265, roughness: 0.7 });
+const fistGloveMat = new THREE.MeshStandardMaterial({ color: 0x2b2923, roughness: 0.85 });
+const fpForearm = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.085, 0.28), fistSkinMat);
+fpForearm.position.set(0, 0, 0.14);
+const fpKnuckle = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.09, 0.10), fistGloveMat);
+fpKnuckle.position.set(0, 0.005, -0.03);
+fpFistGroup.add(fpForearm, fpKnuckle);
+
+let fpWeaponMesh = null;
+let fpWeaponItemId = '';
+fpMeleePivot.add(fpFistGroup);
+camera.add(fpMeleePivot);
+
+const fpDrinkGroup = new THREE.Group();
+const drinkBottleBody = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.036, 0.04, 0.16, 10),
+  new THREE.MeshStandardMaterial({ color: 0x99e2ff, roughness: 0.25, transparent: true, opacity: 0.85 })
+);
+const drinkBottleNeck = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.016, 0.025, 0.05, 8),
+  new THREE.MeshStandardMaterial({ color: 0x3b2f1e, roughness: 0.8 })
+);
+drinkBottleNeck.position.y = 0.105;
+fpDrinkGroup.add(drinkBottleBody, drinkBottleNeck);
+fpDrinkGroup.visible = false;
+camera.add(fpDrinkGroup);
+
+window.fpDrinkAnim = { active: false, progress: 0, side: 1 };
+window.triggerDrinkBottleAnim = function (handIdx) {
+  window.fpDrinkAnim.active = true;
+  window.fpDrinkAnim.progress = 0;
+  window.fpDrinkAnim.side = handIdx === 0 ? -1 : 1;
+};
+
+
+
+window.fpMeleeAnim = { active: false, progress: 0, isWeapon: false, handSide: 1 };
+
+window.triggerMeleeAttack = function () {
+  if (typeof isPlaying !== 'undefined' && !isPlaying) return;
+  if (typeof isReadingDoc !== 'undefined' && isReadingDoc) return;
+  if (typeof isInventoryOpen !== 'undefined' && isInventoryOpen) return;
+  if (window.mpState && window.mpState.isDowned) return;
+  if (window.fpMeleeAnim.active) return;
+
+  const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
+  const item = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
+  if (item && item.id !== 'crowbar' && item.id !== 'serrated_blade') return;
+
+  const isWeapon = !!(item && (item.id === 'crowbar' || item.id === 'serrated_blade'));
+  window.fpMeleeAnim.active = true;
+  window.fpMeleeAnim.progress = 0;
+  window.fpMeleeAnim.isWeapon = isWeapon;
+  window.fpMeleeAnim.handSide = hIdx === 0 ? -1 : 1;
+
+  if (typeof playBeep === 'function') playBeep(isWeapon ? 150 : 120, 0.09, 0.14);
+
+  // 触发近战实体命中判定（兼容 Level 1 飞蛾、猎犬等实体）
+  const dmg = item ? (item.id === 'serrated_blade' ? 35 : 18) : 10;
+  if (typeof window.performMeleeHitCheck === 'function') {
+    window.performMeleeHitCheck(dmg, isWeapon);
+  }
+};
+
 function updateFlashlightPhysics(time, isMoving = false) {
-  let handSide = 0;
+  let flHandSide = 0;
+  const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
+  const activeItem = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
+
   if (typeof playerGear !== 'undefined') {
-    if (playerGear.hands[0] && playerGear.hands[0].id === 'flashlight') handSide = -1;
-    else if (playerGear.hands[1] && playerGear.hands[1].id === 'flashlight') handSide = 1;
+    if (playerGear.hands[0] && playerGear.hands[0].id === 'flashlight') flHandSide = -1;
+    else if (playerGear.hands[1] && playerGear.hands[1].id === 'flashlight') flHandSide = 1;
   }
 
-  fpFlashlightGroup.visible = (handSide !== 0);
+  fpFlashlightGroup.visible = (flHandSide !== 0);
   fpFlLensMat.color.setHex((typeof flashlightOn !== 'undefined' && flashlightOn) ? 0xfff8dc : 0x222222);
 
-  if (handSide === 0) return;
-
-  const sideX = handSide * 0.18;
   const bobSpeed = isMoving ? 10.0 : 2.2;
   const bobAmount = isMoving ? 0.032 : 0.007;
   const swayX = Math.cos(time * bobSpeed * 0.5) * bobAmount;
   const swayY = Math.abs(Math.sin(time * bobSpeed)) * bobAmount;
 
-  fpFlashlightGroup.position.set(handSide * 0.36 + swayX * 0.25, -0.26 + swayY * 0.25, -0.35);
-  _flPosOffset.set(sideX + swayX * 0.25, -0.24 + swayY * 0.25, -0.15);
-  flashlight.position.lerp(_flPosOffset, 0.35);
+  if (flHandSide !== 0) {
+    const sideX = flHandSide * 0.18;
+    fpFlashlightGroup.position.set(flHandSide * 0.36 + swayX * 0.25, -0.26 + swayY * 0.25, -0.35);
+    _flPosOffset.set(sideX + swayX * 0.25, -0.24 + swayY * 0.25, -0.15);
+    flashlight.position.lerp(_flPosOffset, 0.35);
+    _flTargetPos.set(flHandSide * 0.55 + swayX * 0.8, -0.12 + swayY * 0.8, -8);
+    flashlight.target.position.lerp(_flTargetPos, 0.3);
+  }
 
-  _flTargetPos.set(handSide * 0.55 + swayX * 0.8, -0.12 + swayY * 0.8, -8);
-  flashlight.target.position.lerp(_flTargetPos, 0.3);
+    if (window.fpDrinkAnim && window.fpDrinkAnim.active) {
+    window.fpDrinkAnim.progress += 0.024;
+    const dp = Math.min(1, window.fpDrinkAnim.progress);
+    const lift = Math.sin(dp * Math.PI);
+    const s = window.fpDrinkAnim.side;
+    fpDrinkGroup.visible = true;
+    fpDrinkGroup.position.set(s * (0.28 - lift * 0.18), -0.32 + lift * 0.26, -0.38 + lift * 0.12);
+    fpDrinkGroup.rotation.set(lift * 1.15, 0, s * lift * 0.25);
+    if (dp >= 1) {
+      window.fpDrinkAnim.active = false;
+      fpDrinkGroup.visible = false;
+    }
+  } else {
+    fpDrinkGroup.visible = false;
+  }
+
+
+
+  // 更新第一人称拳头 / 撬棍 / 锯齿骨刃显示与挥舞动画
+  const showMeleeModel = !activeItem || activeItem.id === 'crowbar' || activeItem.id === 'serrated_blade';
+  fpMeleePivot.visible = showMeleeModel && (typeof isPlaying !== 'undefined' && isPlaying);
+  if (!fpMeleePivot.visible) return;
+
+  const side = hIdx === 0 ? -1 : 1;
+  const curWeaponId = (activeItem && (activeItem.id === 'crowbar' || activeItem.id === 'serrated_blade')) ? activeItem.id : '';
+
+  if (curWeaponId !== fpWeaponItemId) {
+    fpWeaponItemId = curWeaponId;
+    if (fpWeaponMesh) { fpMeleePivot.remove(fpWeaponMesh); fpWeaponMesh = null; }
+    if (curWeaponId && window.PropModels) {
+      fpWeaponMesh = window.PropModels.createDropItemModel(curWeaponId);
+      fpWeaponMesh.rotation.set(0.2, Math.PI / 2, 0.35);
+      fpWeaponMesh.position.set(0, 0.14, -0.06);
+      fpMeleePivot.add(fpWeaponMesh);
+    }
+  }
+
+  fpFistGroup.visible = !curWeaponId;
+  if (fpWeaponMesh) fpWeaponMesh.visible = !!curWeaponId;
+
+  let baseX = side * 0.30 + swayX * 0.35;
+  let baseY = (curWeaponId ? -0.30 : -0.32) + swayY * 0.35;
+  let baseZ = curWeaponId ? -0.42 : -0.38;
+  let rotX = curWeaponId ? 0.25 : 0.08;
+  let rotY = side * -0.12;
+  let rotZ = 0;
+
+  if (window.fpMeleeAnim.active) {
+    window.fpMeleeAnim.progress += 0.065;
+    const p = Math.min(1, window.fpMeleeAnim.progress);
+    const swing = Math.sin(p * Math.PI);
+    if (window.fpMeleeAnim.isWeapon) {
+      // 撬棍/骨刃：高举下劈 + 向内横扫
+      baseX -= side * swing * 0.24;
+      baseY += (p < 0.35 ? swing * 0.14 : -swing * 0.16);
+      baseZ -= swing * 0.26;
+      rotX -= swing * 1.15;
+      rotY += side * swing * 0.55;
+      rotZ += side * swing * 0.45;
+    } else {
+      // 拳头：直拳猛击前冲
+      baseX -= side * swing * 0.16;
+      baseY += swing * 0.09;
+      baseZ -= swing * 0.34;
+      rotX -= swing * 0.25;
+      rotZ += side * swing * 0.35;
+    }
+    if (p >= 1) window.fpMeleeAnim.active = false;
+  }
+
+  fpMeleePivot.position.set(baseX, baseY, baseZ);
+  fpMeleePivot.rotation.set(rotX, rotY, rotZ);
 }
