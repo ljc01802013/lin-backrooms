@@ -787,7 +787,8 @@
           hostPos: { x: camera.position.x, z: camera.position.z },
           doorsOpen: typeof manilaDoors !== 'undefined' ? manilaDoors.map(d => d.open) : [],
           pickedIndices: typeof worldPickups !== 'undefined' ? worldPickups.map(p => !!p.picked) : [],
-          mapDrops
+          mapDrops,
+          l1Corpses: typeof window.getL1CorpsesSnapshot === 'function' ? window.getL1CorpsesSnapshot() : []
         });
       }
     });
@@ -964,6 +965,9 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
           worldPickups.push({ itemId: d.itemId, label: `${def.name} (${def.size}格)`, mesh, picked: false, dropUid: d.dropUid, isFixedRespawn: !!d.isFixedRespawn });
         });
       }
+            if (Array.isArray(msg.l1Corpses) && typeof window.applyL1CorpsesSnapshot === 'function') {
+        window.applyL1CorpsesSnapshot(msg.l1Corpses);
+      }
       updateRoomHudBadge();
       if (typeof showToast === 'function') showToast(`已接入全互联房间 [${window.mpState.roomCode}]！`);
       return;
@@ -1004,7 +1008,11 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
           p.picked = true;
           scene.remove(p.mesh);
         }
-      } else if (msg.event === 'SPAWN_DROP' && typeof worldPickups !== 'undefined' && typeof scene !== 'undefined') {
+      } else if (msg.event === 'LOOT_CORPSE' && typeof window.handleRemoteLootCorpse === 'function') {
+        window.handleRemoteLootCorpse(msg);
+
+      
+      }else if (msg.event === 'SPAWN_DROP' && typeof worldPickups !== 'undefined' && typeof scene !== 'undefined') {
         if (msg.dropUid && worldPickups.some(it => it.dropUid === msg.dropUid)) return;
         const def = (typeof ITEM_DEFS !== 'undefined' && ITEM_DEFS[msg.itemId]) || { name: msg.itemId, size: 1 };
         const mesh = (window.PropModels && typeof window.PropModels.createDropItemModel === 'function')

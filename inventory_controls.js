@@ -295,6 +295,7 @@ function toggleFlashlight() {
 
 // 核心：根据当前激活手里的物品，按 F 或点移动端按钮触发不同功能
 function useActiveHandItem() {
+ 
   const item = playerGear.hands[activeHandIndex];
   if (!item) {
     showToast(`${activeHandIndex === 0 ? '左手' : '右手'}空空如也！`);
@@ -340,15 +341,9 @@ function updateMobileActionBtn() {
     btnLight.style.display = 'none';
     return;
   }
-  const item = (typeof playerGear !== 'undefined') ? playerGear.hands[activeHandIndex] : null;
-  if (!item) {
-    btnLight.innerText = '出拳';
-    btnLight.style.display = 'flex';
-    return;
-  }
-  if (item.id === 'crowbar' || item.id === 'serrated_blade') {
-    btnLight.innerText = '挥砍';
-    btnLight.style.display = 'flex';
+    const item = (typeof playerGear !== 'undefined') ? playerGear.hands[activeHandIndex] : null;
+  if (!item || item.id === 'crowbar' || item.id === 'serrated_blade') {
+    btnLight.style.display = 'none';
     return;
   }
 
@@ -384,6 +379,46 @@ btnLight.addEventListener('touchstart', handleLightBtn, { passive: false });
 btnLight.addEventListener('mousedown', handleLightBtn);
 btnSprint.addEventListener('touchstart', handleSprintBtn, { passive: false });
 btnSprint.addEventListener('mousedown', handleSprintBtn);
+// === 移动端专属战术动作按钮组（攻击 / 跳跃 / 下蹲滑铲 / 丢弃） ===
+(function initMobileTacticalButtons() {
+  const mc = document.getElementById('mobile-controls');
+  if (!mc || document.getElementById('btn-mobile-attack')) return;
+
+  const makeActBtn = (id, label, borderColor, bgColor, onTrigger) => {
+    const b = document.createElement('button');
+    b.id = id;
+    b.className = 'touch-btn';
+    b.innerText = label;
+    b.style.cssText = `width:54px; height:54px; border-radius:50%; border:2px solid ${borderColor}; background:${bgColor}; color:#fff; font-weight:bold; font-size:12px; display:flex; align-items:center; justify-content:center; touch-action:none; user-select:none;`;
+    let lastTap = 0;
+    const handler = (e) => {
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      const now = performance.now();
+      if (now - lastTap !== now && Math.min(now - lastTap, 160) !== 160) return;
+      lastTap = now;
+      onTrigger();
+    };
+    b.addEventListener('touchstart', handler, { passive: false });
+    b.addEventListener('mousedown', handler);
+    mc.appendChild(b);
+    return b;
+  };
+
+  makeActBtn('btn-mobile-attack', '攻击', '#f87171', 'rgba(140, 32, 32, 0.78)', () => {
+    if (typeof window.triggerMeleeAttack === 'function') window.triggerMeleeAttack();
+  });
+  makeActBtn('btn-mobile-jump', '跳跃', '#60a5fa', 'rgba(30, 64, 120, 0.75)', () => {
+    if (typeof window.triggerPlayerJump === 'function') window.triggerPlayerJump();
+  });
+  makeActBtn('btn-mobile-slide', '蹲/铲', '#fbbf24', 'rgba(120, 82, 20, 0.75)', () => {
+    if (typeof window.triggerPlayerCrouchOrSlide === 'function') window.triggerPlayerCrouchOrSlide();
+  });
+  makeActBtn('btn-mobile-drop', '丢弃', '#a3a3a3', 'rgba(55, 55, 55, 0.72)', () => {
+    if (typeof window.dropCurrentOrSelectedItem === 'function') window.dropCurrentOrSelectedItem();
+  });
+})();
+
 
 let showVirtualControls = true;
 window.toggleVirtualControls = function() {

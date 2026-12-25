@@ -68,6 +68,10 @@
       ];
       else ent.lootNodes = [];
     }
+        if (Array.isArray(ent.savedTakenIds)) {
+      ent.lootNodes.forEach(n => { if (ent.savedTakenIds.includes(n.id)) n.taken = true; });
+    }
+
 
     const titleMap = { moth: '🦋 1级·死亡飞蛾 标本检视', hound: '🐺 2级·猎犬 标本检视', bacteria: '🦠 4级·细菌 残骸检视' };
     modal.innerHTML = `
@@ -161,12 +165,13 @@
           }
           if (typeof tryPickupItem === 'function' && tryPickupItem(node.id)) {
             node.taken = true;
-            if (ent.lootNodes.every(x => x.taken)) {
-              ent.looted = true;
-              if (entIdx !== -1 && typeof window.broadcastWorldEvent === 'function') {
-                window.broadcastWorldEvent('LOOT_CORPSE', { entIdx });
-              }
+            if (ent.lootNodes.every(x => x.taken)) ent.looted = true;
+            if (entIdx === -1 && ent.looted) window.bacteriaLooted = true;
+            if (typeof window.saveL1CorpsesData === 'function') window.saveL1CorpsesData();
+            if (typeof window.broadcastWorldEvent === 'function') {
+              window.broadcastWorldEvent('LOOT_CORPSE', { entIdx, nodeId: node.id, allLooted: !!ent.looted });
             }
+
             if (typeof playBeep === 'function') playBeep(580, 0.14, 0.16);
             renderLootButtons();
           } else if (node.needBottle && typeof tryPickupItem === 'function') {
@@ -237,6 +242,78 @@
     }
   };
   const l1Benches = [], l1Props = [], l1Entities = [], l1LootDrops = [];
+
+    function getCorpsesStorageKey() {
+    const slot = window.activeSaveSlotId || 'default';
+    const user = (window.accountState && window.accountState.username) || 'guest';
+    return `br3d_l1_corpses_${user}_${slot}`;
+  }
+
+  function applyEntityCorpsePose(ent) {
+    ent.hp = 0;
+    ent.isCorpse = true;
+    ent.enraged = false;
+    ent.mesh.visible = true;
+    ent.mesh.traverse(c => {
+      if (c.isMesh && c.material && c.material.emissive) {
+        c.material.emissive.setHex(0x000000);
+        c.material.emissiveIntensity = 0;
+      }
+    });
+    if (ent.kind === 'moth') {
+      ent.mesh.position.y = 0.12;
+      ent.mesh.rotation.set(0.35, ent.mesh.rotation.y, 0.55);
+    } else if (ent.kind === 'hound') {
+      ent.mesh.position.y = 0.22;
+      ent.mesh.rotation.set(0, ent.mesh.rotation.y, Math.PI / 2);
+    }
+  }
+
+  window.saveL1CorpsesData = function () {
+    try {
+      const snaps = l1Entities.map((e, idx) => ({
+        idx,
+        isCorpse: !!e.isCorpse,
+        looted: !!e.looted,
+        takenIds: Array.isArray(e.lootNodes) ? e.lootNodes.filter(n => n.taken).map(n => n.id) : [],
+        x: Number(e.mesh.position.x.toFixed(2)),
+        z: Number(e.mesh.position.z.toFixed(2)),
+        ry: Number(e.mesh.rotation.y.toFixed(2))
+      }));
+      localStorage.setItem(getCorpsesStorageKey(), JSON.stringify({
+        entities: snaps,
+        bacteriaDead: (window.bacteriaHp || 0) === 0 && typeof window.bacteriaHp === 'number',
+        bacteriaLooted: !!window.bacteriaLooted
+      }));
+    } catch (e) {}
+  };
+
+  window.restoreL1CorpsesData = function () {
+    try {
+      const raw = localStorage.getItem(getCorpsesStorageKey());
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (Array.isArray(data.entities)) {
+        data.entities.forEach(s => {
+          const ent = l1Entities[s.idx];
+          if (ent && s.isCorpse) {
+            ent.mesh.position.set(s.x, 0, s.z);
+            ent.mesh.rotation.y = s.ry;
+            ent.looted = !!s.looted;
+            ent.savedTakenIds = s.takenIds || [];
+            applyEntityCorpsePose(ent);
+          }
+        });
+      }
+      if (data.bacteriaDead && typeof entityGroup !== 'undefined') {
+        window.bacteriaHp = 0;
+        window.bacteriaLooted = !!data.bacteriaLooted;
+        entityGroup.rotation.z = Math.PI / 2;
+        entityGroup.position.y = 0.25;
+      }
+    } catch (e) {}
+  };
+
 
   function spawnDrop(itemId, x, z, fromNet = false) {
     registerNewItems();
@@ -313,6 +390,7 @@
       scene.add(h.mesh);
       l1Entities.push({ kind: 'hound', ...h, hp: 65, stareTime: 0, enraged: false, blindTimer: 0, attackCooldown: 0, wanderAngle: Math.random() * 6 });
     });
+        if (typeof window.restoreL1CorpsesData === 'function') window.restoreL1CorpsesData();
   };
 
    let playerL1Hp = 100;
@@ -629,6 +707,51 @@
     }
   };
 
+    window.getL1CorpsesSnapshot = function () {
+    return l1Entities.map((e, idx) => ({
+      idx,
+      isCorpse: !!e.isCorpse,
+      looted: !!e.looted,
+      takenIds: Array.isArray(e.lootNodes) ? e.lootNodes.filter(n => n.taken).map(n => n.id) : [],
+      x: Number(e.mesh.position.x.toFixed(2)),
+      z: Number(e.mesh.position.z.toFixed(2)),
+      ry: Number(e.mesh.rotation.y.toFixed(2))
+    }));
+  };
+
+  window.applyL1CorpsesSnapshot = function (list) {
+    if (!Array.isArray(list)) return;
+    list.forEach(s => {
+      const ent = l1Entities[s.idx];
+      if (ent && s.isCorpse) {
+        ent.mesh.position.set(s.x, 0, s.z);
+        ent.mesh.rotation.y = s.ry;
+        ent.looted = !!s.looted;
+        ent.savedTakenIds = s.takenIds || [];
+        if (Array.isArray(ent.lootNodes)) {
+          ent.lootNodes.forEach(n => { if (ent.savedTakenIds.includes(n.id)) n.taken = true; });
+        }
+        applyEntityCorpsePose(ent);
+      }
+    });
+  };
+
+  window.handleRemoteLootCorpse = function (msg) {
+    if (msg.entIdx === -1) {
+      if (msg.allLooted) window.bacteriaLooted = true;
+      return;
+    }
+    const ent = l1Entities[msg.entIdx];
+    if (!ent) return;
+    if (msg.allLooted) ent.looted = true;
+    ent.savedTakenIds = ent.savedTakenIds || [];
+    if (msg.nodeId && !ent.savedTakenIds.includes(msg.nodeId)) ent.savedTakenIds.push(msg.nodeId);
+    if (Array.isArray(ent.lootNodes)) {
+      ent.lootNodes.forEach(n => { if (n.id === msg.nodeId || msg.allLooted) n.taken = true; });
+    }
+  };
+
+
   window.getLevel1SmallEntities = () => l1Entities.filter(e => e.kind === 'hound');
   window.damageLevel1Entity = (ent, dmg) => damageEntity(ent, dmg);
      window.performMeleeHitCheck = function (dmg, isWeapon) {
@@ -714,6 +837,7 @@
         ent.mesh.rotation.set(0, ent.mesh.rotation.y, Math.PI / 2);
       }
       if (typeof showToast === 'function') showToast('💀 实体已击杀，靠近按 [E] 检视尸体提取微光材料');
+      if (typeof window.saveL1CorpsesData === 'function') window.saveL1CorpsesData();
     }
   }
 
