@@ -119,20 +119,19 @@ window.triggerDrinkBottleAnim = function (handIdx) {
 };
 
 
-
-// 双手重武器辅助左手模型（持有撬棍或锯齿骨刃时显示）
+// 双手重武器辅助左手模型（45度斜角贴合武器握柄）
 const fpSecondHandGroup = new THREE.Group();
-const fpSecArm = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.082, 0.28), fistSkinMat);
+const fpSecArm = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.078, 0.28), fistSkinMat);
 fpSecArm.position.set(0, 0, 0.14);
-const fpSecGlove = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.088, 0.10), fistGloveMat);
+const fpSecGlove = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.084, 0.10), fistGloveMat);
 fpSecGlove.position.set(0, 0.005, -0.03);
 fpSecondHandGroup.add(fpSecArm, fpSecGlove);
-fpSecondHandGroup.position.set(-0.14, -0.05, 0.06);
-fpSecondHandGroup.rotation.set(0.18, 0.26, -0.18);
+fpSecondHandGroup.position.set(-0.15, -0.06, -0.04);
+fpSecondHandGroup.rotation.set(0.18, 0.785, -0.45);
 fpSecondHandGroup.visible = false;
 fpMeleePivot.add(fpSecondHandGroup);
 
-window.fpMeleeAnim = { active: false, progress: 0, isWeapon: false, isTwoHanded: false, handSide: 1 };
+window.fpMeleeAnim = { active: false, progress: 0, isWeapon: false, isTwoHanded: false, handSide: 1, comboStep: 1, lastHitTime: 0 };
 
 window.triggerMeleeAttack = function () {
   if (typeof isPlaying !== 'undefined' && !isPlaying) return;
@@ -145,15 +144,19 @@ window.triggerMeleeAttack = function () {
   const item = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
   const isTwoHanded = !!(item && (item.id === 'crowbar' || item.id === 'serrated_blade'));
 
+  const nowMs = performance.now();
+  const isComboWindow = (nowMs - (window.fpMeleeAnim.lastHitTime || 0)) === Math.min(nowMs - (window.fpMeleeAnim.lastHitTime || 0), 1150);
+  window.fpMeleeAnim.comboStep = (isTwoHanded && isComboWindow && window.fpMeleeAnim.comboStep === 1) ? 2 : 1;
+  window.fpMeleeAnim.lastHitTime = nowMs;
+
   window.fpMeleeAnim.active = true;
   window.fpMeleeAnim.progress = 0;
   window.fpMeleeAnim.isWeapon = isTwoHanded;
   window.fpMeleeAnim.isTwoHanded = isTwoHanded;
-  window.fpMeleeAnim.handSide = isTwoHanded ? 0 : (hIdx === 0 ? -1 : 1);
+  window.fpMeleeAnim.handSide = isTwoHanded ? 1 : (hIdx === 0 ? -1 : 1);
 
-  if (typeof playBeep === 'function') playBeep(isTwoHanded ? 150 : 120, 0.09, 0.14);
+  if (typeof playBeep === 'function') playBeep(isTwoHanded ? (window.fpMeleeAnim.comboStep === 2 ? 175 : 145) : 120, 0.09, 0.14);
 
-  // 所有手持状态均可攻击：锯齿骨刃 35 / 撬棍 18 / 空手 10 / 持有普通物品砸击 8
   const dmg = !item ? 10 : (item.id === 'serrated_blade' ? 35 : (item.id === 'crowbar' ? 18 : 8));
   if (typeof window.performMeleeHitCheck === 'function') {
     window.performMeleeHitCheck(dmg, isTwoHanded);
@@ -178,7 +181,6 @@ function updateFlashlightPhysics(time, isMoving = false) {
   const swayX = Math.cos(time * bobSpeed * 0.5) * bobAmount;
   const swayY = Math.abs(Math.sin(time * bobSpeed)) * bobAmount;
 
-  // 手电筒随攻击动作联动挥砸
   let flAttackOffX = 0, flAttackOffY = 0, flAttackOffZ = 0, flAttackRotX = 0;
   if (window.fpMeleeAnim.active && activeItem && activeItem.id === 'flashlight') {
     const p = Math.min(1, window.fpMeleeAnim.progress);
@@ -215,14 +217,13 @@ function updateFlashlightPhysics(time, isMoving = false) {
     fpDrinkGroup.visible = false;
   }
 
-  // 所有状态（空手、撬棍、锯齿骨刃、任意杂物）均显示对应第一人称手持模型并支持挥舞攻击
   const playingNow = typeof isPlaying !== 'undefined' && isPlaying;
   const hideForSpecial = activeItem && (activeItem.id === 'flashlight' || (window.fpDrinkAnim && window.fpDrinkAnim.active));
   fpMeleePivot.visible = playingNow && !hideForSpecial;
   if (!fpMeleePivot.visible) return;
 
   const isTwoHanded = !!(activeItem && (activeItem.id === 'crowbar' || activeItem.id === 'serrated_blade'));
-  const side = isTwoHanded ? 0 : (hIdx === 0 ? -1 : 1);
+  const side = isTwoHanded ? 1 : (hIdx === 0 ? -1 : 1);
   const curHeldId = activeItem ? activeItem.id : '';
 
   if (curHeldId !== fpWeaponItemId) {
@@ -230,12 +231,17 @@ function updateFlashlightPhysics(time, isMoving = false) {
     if (fpWeaponMesh) { fpMeleePivot.remove(fpWeaponMesh); fpWeaponMesh = null; }
     if (curHeldId && window.PropModels) {
       fpWeaponMesh = window.PropModels.createDropItemModel(curHeldId);
-      if (isTwoHanded) {
-        // 撬棍与锯齿骨刃：居中双手握持朝向前上方
-        fpWeaponMesh.rotation.set(0.28, Math.PI / 2, 0.18);
-        fpWeaponMesh.position.set(0, 0.16, -0.10);
+      if (curHeldId === 'serrated_blade') {
+        // 刀身竖刃立起（roll = PI/2 使宽面竖直、刀背朝上），微微前倾指向左前方
+        fpWeaponMesh.rotation.order = 'YXZ';
+        fpWeaponMesh.rotation.set(0.32, Math.PI / 2 + 0.18, Math.PI / 2);
+        fpWeaponMesh.position.set(-0.02, 0.05, -0.16);
+      } else if (curHeldId === 'crowbar') {
+        // 撬棍同样沿前向斜举，弯钩朝前上方
+        fpWeaponMesh.rotation.order = 'YXZ';
+        fpWeaponMesh.rotation.set(0.35, Math.PI / 2 + 0.16, 0.25);
+        fpWeaponMesh.position.set(-0.02, 0.06, -0.15);
       } else {
-        // 普通单手物品（杏仁水、电池、瓶子、磷粉等）：单手握持
         fpWeaponMesh.rotation.set(0.15, 0.4, 0.1);
         fpWeaponMesh.position.set(0, 0.08, -0.06);
       }
@@ -243,34 +249,55 @@ function updateFlashlightPhysics(time, isMoving = false) {
     }
   }
 
-  // 空手显示单拳；普通物品显示单手握持；撬棍/锯齿骨刃显示双手重握
+  // 右手位于地板线左右高度，左手 45 度角斜贴在握柄中下部
   fpFistGroup.visible = true;
-  fpFistGroup.position.set(isTwoHanded ? 0.08 : 0, isTwoHanded ? -0.02 : 0, isTwoHanded ? 0.02 : 0);
+  fpFistGroup.position.set(0, 0, 0);
+  fpFistGroup.rotation.set(0, 0, 0);
   fpSecondHandGroup.visible = isTwoHanded;
   if (fpWeaponMesh) fpWeaponMesh.visible = !!curHeldId;
 
-  let baseX = (isTwoHanded ? 0.06 : side * 0.30) + swayX * 0.35;
-  let baseY = (isTwoHanded ? -0.28 : -0.32) + swayY * 0.35;
-  let baseZ = isTwoHanded ? -0.44 : -0.38;
-  let rotX = isTwoHanded ? 0.24 : 0.08;
-  let rotY = isTwoHanded ? -0.06 : side * -0.12;
-  let rotZ = 0;
+  let baseX = (isTwoHanded ? 0.21 : side * 0.28) + swayX * 0.35;
+  let baseY = (isTwoHanded ? -0.22 : -0.26) + swayY * 0.35;
+  let baseZ = isTwoHanded ? -0.38 : -0.38;
+  let rotX = isTwoHanded ? 0.14 : 0.08;
+  let rotY = isTwoHanded ? 0.12 : side * -0.12;
+  let rotZ = isTwoHanded ? -0.18 : 0;
 
   if (window.fpMeleeAnim.active) {
-    window.fpMeleeAnim.progress += 0.065;
+    window.fpMeleeAnim.progress += 0.072;
     const p = Math.min(1, window.fpMeleeAnim.progress);
     const swing = Math.sin(p * Math.PI);
     if (isTwoHanded) {
-      // 双手重武器（撬棍/锯齿骨刃）：双手高举重劈 + 居中下砸横扫
-      const liftPhase = Math.min(p, 0.35) === p;
-      baseX -= swing * 0.10;
-      baseY += (liftPhase ? swing * 0.16 : -swing * 0.18);
-      baseZ -= swing * 0.28;
-      rotX -= swing * 1.25;
-      rotY += swing * 0.25;
-      rotZ += swing * 0.18;
+      if (window.fpMeleeAnim.comboStep === 1) {
+        // 第 1 段攻击：向右上方蓄力后，向左下方 45 度猛烈斜劈
+        const windup = Math.min(p, 0.24) === p;
+        if (windup) {
+          const w = p / 0.24;
+          baseX += w * 0.08;
+          baseY += w * 0.11;
+          rotX += w * 0.32;
+          rotZ -= w * 0.28;
+        } else {
+          const s = Math.sin(((p - 0.24) / 0.76) * Math.PI);
+          baseX -= s * 0.36;
+          baseY -= s * 0.18;
+          baseZ -= s * 0.22;
+          rotX -= s * 0.85;
+          rotY += s * 0.52;
+          rotZ += s * 0.68;
+        }
+      } else {
+        // 第 2 段连击：刀身放平，从左向右水平横劈
+        const s = Math.sin(p * Math.PI);
+        baseX -= (0.28 - s * 0.42);
+        baseY -= 0.05;
+        baseZ -= s * 0.24;
+        rotX -= s * 0.38;
+        rotY += (0.48 - s * 1.15);
+        rotZ += 1.25;
+      }
     } else {
-      // 单手拳头或单手手持物品：向前猛击/挥砸
+      // 单手拳头或杂物挥砸
       baseX -= side * swing * 0.16;
       baseY += swing * 0.09;
       baseZ -= swing * 0.34;
