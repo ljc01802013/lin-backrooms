@@ -660,84 +660,23 @@
     updateRoomHudBadge();
   }
 
-  // 7. 濒死倒地、消耗【杏仁水 + 绷带】双物资救援与全灭结算
+   // 7. 死亡直接触发结算（已移除倒地濒死等待救援状态）
   window.enterDownedState = function () {
-    if (window.mpState.mode === 'solo') {
-      window.mpState.isDowned = true;
-      window.mpState.downedTimer = 0;
-      showWipeOverlay(true);
-      return;
-    }
-    if (window.mpState.isDowned || window.mpState.isDeadSpectating) return;
-
-    window.mpState.isDowned = true;
-    window.mpState.downedTimer = 60.0;
+    window.mpState.isDowned = false;
+    window.mpState.isDeadSpectating = false;
+    window.mpState.downedTimer = 0;
     if (window.entityAssimilation) window.entityAssimilation.isTransformed = false;
-    if (typeof playBeep === 'function') playBeep(110, 0.5, 0.25);
-    if (typeof showToast === 'function') {
-      showToast('🩸 你已重伤濒死！等待队友携带【杏仁水 + 绷带】救援（60秒）');
-    }
-    checkAllTeamWiped();
+    showWipeOverlay(window.mpState.mode === 'solo');
   };
 
-  function findMedicItemsInGear() {
-    if (typeof playerGear === 'undefined') return null;
-    let waterLoc = null;
-    let bandageLoc = null;
-
-    const scanZone = (zoneName) => {
-      const arr = playerGear[zoneName];
-      if (!Array.isArray(arr)) return;
-      for (let i = 0; i < arr.length; i++) {
-        const it = arr[i];
-        if (!it) continue;
-        if (it.id === 'almond_water' && !waterLoc) waterLoc = { zone: zoneName, index: i };
-        if (it.id === 'bandage' && !bandageLoc) bandageLoc = { zone: zoneName, index: i };
-      }
-    };
-
-    scanZone('hands');
-    scanZone('pockets');
-    scanZone('bag');
-    return (waterLoc && bandageLoc) ? { waterLoc, bandageLoc } : null;
-  }
-
   window.tryReviveTargetTeammate = function () {
-    if (!window.hoveredDownedTeammate) return false;
-    const targetPeerId = window.hoveredDownedTeammate.peerId;
-    const targetName = window.hoveredDownedTeammate.state?.username || '队友';
-    const supplies = findMedicItemsInGear();
-
-    if (!supplies) {
-      if (typeof playBeep === 'function') playBeep(130, 0.2, 0.18);
-      if (typeof showToast === 'function') showToast('⚠️ 救援需要同时消耗【1瓶杏仁水 + 1卷绷带】！');
-      return true;
-    }
-
-    playerGear[supplies.waterLoc.zone][supplies.waterLoc.index] = null;
-    playerGear[supplies.bandageLoc.zone][supplies.bandageLoc.index] = null;
-    if (typeof syncAllGearUI === 'function') syncAllGearUI();
-    window.savePersonalData();
-
-    broadcastToClients({ type: 'REVIVE_PLAYER', targetPeerId, byUser: window.accountState.username });
-    const rec = window.mpState.remotePlayers.get(targetPeerId);
-    if (rec) rec.state.isDowned = false;
-
-    if (typeof playBeep === 'function') playBeep(640, 0.25, 0.18);
-    if (typeof showToast === 'function') showToast(`💉 救援成功！已消耗杏仁水与绷带拉起 [${targetName}]`);
-    return true;
+    return false;
   };
 
   function checkAllTeamWiped() {
-    if (window.mpState.mode === 'solo') return;
-    const selfOut = window.mpState.isDowned || window.mpState.isDeadSpectating;
-    if (!selfOut) return;
-
-    for (const rec of window.mpState.remotePlayers.values()) {
-      if (!rec.state.isDowned) return;
-    }
-    showWipeOverlay(false);
+    // 已移除倒地状态，死亡直接触发个人结算
   }
+
 
   // 8. PeerJS 无上限 Mesh 全互联建房与自动两两互连引擎（支持游客与正式账号）
   function generateRoomCode() {
@@ -755,9 +694,10 @@
     }
   }
 
-  function setupMeshConnection(conn, isEntryHost = false) {
+    function setupMeshConnection(conn, isEntryHost = false) {
     const remoteId = conn.peer;
-    if (!remoteId || remoteId === window.mpState.peer?.id || window.mpState.connections.has(remoteId)) return;
+    if (!remoteId || String(remoteId).startsWith('BR3D_REQ_')) return;
+    if (remoteId === window.mpState.peer?.id || remoteId === window._hostRelayPeer?.id || window.mpState.connections.has(remoteId)) return;
 
     conn.on('open', () => {
       window.mpState.connections.set(remoteId, conn);
@@ -795,32 +735,80 @@
 
     conn.on('data', msg => handleNetworkMessage(remoteId, msg));
 
-       conn.on('close', () => {
+    conn.on('close', () => {
       window.mpState.connections.delete(remoteId);
       removeRemotePlayerAvatar(remoteId);
       checkAllTeamWiped();
-
-      const code = window.mpState.roomCode;
-      if (window.mpState.mode !== 'solo' && code && window.mpState.peer && window.mpState.peer.id !== 'BR3D_' + code) {
-        const aliveIds = [window.mpState.peer.id, ...Array.from(window.mpState.connections.keys())].sort();
-        if (aliveIds[0] === window.mpState.peer.id && !window._hostRelayPeer) {
-          setTimeout(() => {
-            try {
-              const relayPeer = new Peer('BR3D_' + code, PEER_CONFIG);
-              window._hostRelayPeer = relayPeer;
-              relayPeer.on('connection', incomingConn => setupMeshConnection(incomingConn, true));
-            } catch (e) {}
-          }, 900);
-        }
+      if (typeof window.electNewRoomHostIfNeeded === 'function') {
+        window.electNewRoomHostIfNeeded(remoteId);
       }
     });
-
 
     conn.on('error', () => {
       window.mpState.connections.delete(remoteId);
       removeRemotePlayerAvatar(remoteId);
+      if (typeof window.electNewRoomHostIfNeeded === 'function') {
+        window.electNewRoomHostIfNeeded(remoteId);
+      }
     });
   }
+
+   window.electNewRoomHostIfNeeded = function (leftPeerId) {
+    const code = window.mpState.roomCode;
+    if (window.mpState.mode === 'solo' || !code || !window.mpState.peer) return;
+    const hostPeerId = 'BR3D_' + code;
+    // 只有原本的房主确实离开了（leftPeerId === hostPeerId），才触发新房主竞选！普通成员断线绝不触发
+    if (leftPeerId !== hostPeerId) return;
+    if (window.mpState.peer.id === hostPeerId || window._hostRelayPeer) return;
+    if (window.mpState.connections.has(hostPeerId)) return;
+
+    const aliveIds = [window.mpState.peer.id, ...Array.from(window.mpState.connections.keys())]
+      .filter(id => id && id !== hostPeerId && !id.startsWith('BR3D_REQ_'))
+      .sort();
+
+    if (aliveIds[0] !== window.mpState.peer.id) return;
+
+    let attempts = 0;
+    const claimHostSignal = () => {
+      if (window.mpState.mode === 'solo' || window.mpState.roomCode !== code || window._hostRelayPeer) return;
+      try {
+        const relayPeer = new Peer(hostPeerId, PEER_CONFIG);
+        window._hostRelayPeer = relayPeer;
+        relayPeer.on('open', () => {
+          updateRoomHudBadge();
+          if (typeof showToast === 'function') showToast(`👑 原房主已离开，你已自动接管房间 [${code}]！`);
+        });
+        relayPeer.on('connection', incomingConn => {
+          // 严禁自己连自己
+          if (!incomingConn || incomingConn.peer === window.mpState.peer?.id || incomingConn.peer === hostPeerId) {
+            try { incomingConn.close(); } catch (e) {}
+            return;
+          }
+          // 如果是进房审批探针（BR3D_REQ_开头），只交给审批框处理，绝不加入正式玩家列表！
+          if (String(incomingConn.peer || '').startsWith('BR3D_REQ_')) return;
+          setupMeshConnection(incomingConn, true);
+        });
+        relayPeer.on('error', err => {
+          try { relayPeer.destroy(); } catch (e) {}
+          window._hostRelayPeer = null;
+          if (err.type === 'unavailable-id' && attempts !== 5) {
+            attempts++;
+            setTimeout(claimHostSignal, 1200);
+          }
+        });
+      } catch (e) {
+        window._hostRelayPeer = null;
+      }
+    };
+    setTimeout(claimHostSignal, 600);
+  };
+
+  window.addEventListener('beforeunload', () => {
+    if (window.mpState && window.mpState.mode !== 'solo' && window.mpState.peer) {
+      broadcastToClients({ type: 'PEER_LEAVING', peerId: window.mpState.peer.id });
+    }
+  });
+
 
 window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
   peerObj.on('connection', conn => setupMeshConnection(conn, isHost));
@@ -831,7 +819,18 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
 };
 
 
-  window.hostMultiplayerRoom = function () {
+  window.fallbackToPublicSignaling = function () {
+    if (window.PEER_CONFIG && window.PEER_CONFIG.host) {
+      delete window.PEER_CONFIG.host;
+      delete window.PEER_CONFIG.port;
+      delete window.PEER_CONFIG.path;
+      delete window.PEER_CONFIG.secure;
+      return true;
+    }
+    return false;
+  };
+
+  window.hostMultiplayerRoom = function (retryCount = 0) {
     if (typeof Peer === 'undefined') {
       alert('PeerJS 联机库尚未加载完成，请检查网络连接！');
       return;
@@ -863,6 +862,11 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
 
     peer.on('error', err => {
       if (err.type === 'disconnected' || err.type === 'network' || err.type === 'server-error') {
+        if (window.mpState.mode === 'solo' && retryCount === 0 && window.fallbackToPublicSignaling()) {
+          try { peer.destroy(); } catch (e) {}
+          setTimeout(() => window.hostMultiplayerRoom(1), 350);
+          return;
+        }
         if (!peer.destroyed) setTimeout(() => { if (!peer.destroyed) peer.reconnect(); }, 1500);
         return;
       }
@@ -873,7 +877,7 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     });
   };
 
-  window.joinMultiplayerRoom = function (inputCode) {
+  window.joinMultiplayerRoom = function (inputCode, retryCount = 0) {
     if (typeof Peer === 'undefined') {
       alert('PeerJS 联机库尚未加载完成，请检查网络连接！');
       return;
@@ -884,8 +888,9 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       return;
     }
 
-    const peer = new Peer(PEER_CONFIG);
+       const peer = new Peer(PEER_CONFIG);
     peer.on('open', () => {
+      window._isJoinedGuest = true;
       window.mpState.mode = 'mesh';
       window.mpState.roomCode = cleanCode;
       window.mpState.peer = peer;
@@ -903,6 +908,11 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     });
 
     peer.on('error', err => {
+      if ((err.type === 'network' || err.type === 'server-error') && retryCount === 0 && window.fallbackToPublicSignaling()) {
+        try { peer.destroy(); } catch (e) {}
+        setTimeout(() => window.joinMultiplayerRoom(cleanCode, 1), 350);
+        return;
+      }
       if (err.type === 'peer-unavailable') {
         window.mpState.mode = 'solo';
         window.mpState.roomCode = '';
@@ -923,6 +933,17 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     }
     if (window.Backrooms3v3) window.Backrooms3v3.onMessage(msg);
 
+       if (msg.type === 'PEER_LEAVING' && msg.peerId) {
+      const oldConn = window.mpState.connections.get(msg.peerId);
+      if (oldConn) { try { oldConn.close(); } catch (e) {} }
+      window.mpState.connections.delete(msg.peerId);
+      removeRemotePlayerAvatar(msg.peerId);
+      if (typeof window.electNewRoomHostIfNeeded === 'function') {
+        window.electNewRoomHostIfNeeded(msg.peerId);
+      }
+      return;
+    }
+
     if (msg.type === 'PEER_LIST' && Array.isArray(msg.peers)) {
 
       msg.peers.forEach(pid => {
@@ -933,6 +954,7 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       });
       return;
     }
+
 
     if (msg.type === 'WORLD_INIT') {
       window.setMazeSeed(msg.mazeSeed);
@@ -988,14 +1010,15 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       return;
     }
 
-           if (msg.type === 'ENTITY_SYNC') {
-      if (typeof entityGroup !== 'undefined' && msg.pos && typeof currentLevel !== 'undefined' && currentLevel === 1) {
-        entityGroup.visible = msg.visible;
-        entityGroup.position.set(msg.pos.x, 0, msg.pos.z);
-        entityGroup.rotation.y = msg.rotY || 0;
+      if (isRoomAuthority && typeof entityGroup !== 'undefined') {
+        broadcastToClients({
+          type: 'ENTITY_SYNC',
+          hp: typeof window.bacteriaHp === 'number' ? window.bacteriaHp : 140,
+          visible: entityGroup.visible && (window.bacteriaHp !== 0),
+          pos: { x: entityGroup.position.x, z: entityGroup.position.z },
+          rotY: entityGroup.rotation.y
+        });
       }
-      return;
-    }
 
 
 
@@ -1024,9 +1047,21 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       }
       return;
     }
-
-    if (msg.type === 'L1_ENTITIES_SYNC' && typeof window.applyL1EntitiesSync === 'function') {
+    
+       if (msg.type === 'L1_ENTITIES_SYNC' && typeof window.applyL1EntitiesSync === 'function') {
       window.applyL1EntitiesSync(msg.list);
+      return;
+    }
+    if (msg.type === 'ENTITY_HIT' && typeof window.handleNetworkEntityHit === 'function') {
+      window.handleNetworkEntityHit(msg);
+      return;
+    }
+    if (msg.type === 'ENTITY_DIED' && typeof window.handleNetworkEntityDied === 'function') {
+      window.handleNetworkEntityDied(msg);
+      return;
+    }
+    if (msg.type === 'PLAYER_TAKE_DAMAGE' && typeof window.handleLocalTakeDamage === 'function') {
+      window.handleLocalTakeDamage(msg);
       return;
     }
 
@@ -1049,11 +1084,25 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       }
     }
   }
+  window.isCurrentRoomAuthority = function () {
+    if (!window.mpState || window.mpState.mode === 'solo' || !window.mpState.peer) return true;
+    const hostPeerId = 'BR3D_' + window.mpState.roomCode;
+    if (window.mpState.peer.id === hostPeerId) return true;
+    if (window._hostRelayPeer && !window._hostRelayPeer.destroyed) return true;
+    if (window._isJoinedGuest && window.mpState.connections.size !== 0) return false;
+    if (window.mpState.connections.has(hostPeerId)) return false;
+    const aliveIds = [window.mpState.peer.id, ...Array.from(window.mpState.connections.keys())]
+      .filter(id => id && !String(id).startsWith('BR3D_REQ_'))
+      .sort();
+    return aliveIds[0] === window.mpState.peer.id;
+  };
+
 
   window.broadcastWorldEvent = function (event, payload) {
     if (window.mpState.mode === 'solo') return;
     broadcastToClients({ type: 'WORLD_EVENT', event, ...payload });
   };
+
 
   // 9. 每帧同步更新
   let syncAccum = 0;
@@ -1105,9 +1154,10 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
 
       broadcastToClients({ type: 'PLAYER_SYNC', state: myState });
 
-      const myId = window.mpState.peer?.id || '';
-      const allIds = [myId, ...Array.from(window.mpState.connections.keys())].sort();
-      if (allIds[0] === myId && typeof entityGroup !== 'undefined') {
+         const isRoomAuthority = (typeof window.isCurrentRoomAuthority === 'function')
+        ? window.isCurrentRoomAuthority()
+        : ([window.mpState.peer?.id || '', ...Array.from(window.mpState.connections.keys())].sort()[0] === (window.mpState.peer?.id || ''));
+      if (isRoomAuthority && typeof entityGroup !== 'undefined') {
         broadcastToClients({
           type: 'ENTITY_SYNC',
           visible: entityGroup.visible,

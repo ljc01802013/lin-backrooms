@@ -249,10 +249,13 @@
     return `br3d_l1_corpses_${user}_${slot}`;
   }
 
-  function applyEntityCorpsePose(ent) {
+   function applyEntityCorpsePose(ent) {
     ent.hp = 0;
     ent.isCorpse = true;
     ent.enraged = false;
+    ent.knockTimer = 0;
+    ent.pounceTimer = 0;
+    ent.stunTimer = 0;
     ent.mesh.visible = true;
     ent.mesh.traverse(c => {
       if (c.isMesh && c.material && c.material.emissive) {
@@ -260,14 +263,21 @@
         c.material.emissiveIntensity = 0;
       }
     });
+    if (ent.kind === 'hound' && ent.eyeMat) {
+      ent.eyeMat.color.setHex(0x2a1818);
+    }
+    const keepYaw = ent.mesh.rotation.y || 0;
+    ent.mesh.rotation.order = 'YXZ';
     if (ent.kind === 'moth') {
-      ent.mesh.position.y = 0.12;
-      ent.mesh.rotation.set(0.35, ent.mesh.rotation.y, 0.55);
+      ent.mesh.position.y = 0.08;
+      ent.mesh.rotation.set(0.22, keepYaw, 0.45);
     } else if (ent.kind === 'hound') {
-      ent.mesh.position.y = 0.22;
-      ent.mesh.rotation.set(0, ent.mesh.rotation.y, Math.PI / 2);
+      ent.mesh.position.y = 0.21;
+      ent.mesh.rotation.set(0, keepYaw, Math.PI / 2);
     }
   }
+
+
 
   window.saveL1CorpsesData = function () {
     try {
@@ -408,26 +418,41 @@
     });
     if (window.fusionTraits.glimmerSense && typeof ambientLight !== 'undefined') ambientLight.intensity = Math.max(ambientLight.intensity, 0.48);
 
-      const isHost = !window.mpState || window.mpState.mode === 'solo' || !window.mpState.peer ||
-      ([window.mpState.peer.id, ...Array.from(window.mpState.connections.keys())].sort()[0] === window.mpState.peer.id);
-
+       const isHost = typeof window.isCurrentRoomAuthority === 'function' ? window.isCurrentRoomAuthority() : true;
     if (!isHost) {
       for (const ent of l1Entities) {
-        if (!ent.mesh.visible) continue;
+        if (!ent.mesh.visible || ent.isCorpse) continue;
         if (ent.kind === 'moth') {
           ent.phase += dt * 28;
           ent.wingL.rotation.z = Math.sin(ent.phase) * 0.72;
           ent.wingR.rotation.z = -Math.sin(ent.phase) * 0.72;
-        } else if (ent.kind === 'hound') {
-          ent.legs.forEach((leg, idx) => { leg.rotation.x = Math.sin(nowSec * 14 + idx * Math.PI) * 0.55; });
+        }
+        if (typeof ent.netX === 'number') {
+          const moved = Math.hypot(ent.netX - ent.mesh.position.x, ent.netZ - ent.mesh.position.z);
+          if (Math.max(moved, 4.0) !== 4.0) {
+            ent.mesh.position.set(ent.netX, ent.netY ?? ent.mesh.position.y, ent.netZ);
+          } else {
+            const lerpRate = Math.min(1, dt * 16);
+            ent.mesh.position.x += (ent.netX - ent.mesh.position.x) * lerpRate;
+            ent.mesh.position.y += ((ent.netY ?? ent.mesh.position.y) - ent.mesh.position.y) * lerpRate;
+            ent.mesh.position.z += (ent.netZ - ent.mesh.position.z) * lerpRate;
+          }
+          if (ent.kind === 'hound' && Math.max(moved, 0.015) === moved) {
+            ent.legs.forEach((leg, idx) => { leg.rotation.x = Math.sin(nowSec * 14 + idx * Math.PI) * 0.55; });
+          }
         }
       }
       return;
     }
-    camera.getWorldDirection(_camFwd); _camFwd.y = 0; _camFwd.normalize();
-       for (const ent of l1Entities) {
-      if (!ent.mesh.visible || ent.hp <= 0) continue;
-            // 受击瞬间材质红闪 + 残血濒死微颤可视化
+
+
+      camera.getWorldDirection(_camFwd); _camFwd.y = 0; _camFwd.normalize();
+    for (const ent of l1Entities) {
+      if (!ent.mesh.visible || ent.isCorpse || ent.hp <= 0) {
+        if (ent.hp <= 0 && !ent.isCorpse) applyEntityCorpsePose(ent);
+        continue;
+      }
+      // 受击瞬间材质红闪 + 残血濒死微颤可视化
       if (ent.hitFlashTimer > 0) {
         ent.hitFlashTimer = Math.max(0, ent.hitFlashTimer - dt);
         const flashOn = ent.hitFlashTimer > 0;
@@ -445,37 +470,53 @@
       }
 
       if (ent.blindTimer > 0) { ent.blindTimer = Math.max(0, ent.blindTimer - dt); continue; }
-            // 平滑受击惯性滑退 + 躯干后仰 + 踉跄踏步动画
+      // 平滑受击惯性滑退 + 躯干后仰 + 踉跄踏步动画（朝向攻击者而非写死房主）
       if (ent.knockTimer > 0) {
         ent.knockTimer = Math.max(0, ent.knockTimer - dt);
-        const ratio = ent.knockTimer / 0.13; // 从 1 平滑衰减到 0
+        const ratio = ent.knockTimer / 0.13;
         const nx = ent.mesh.position.x + ent.knockVx * ratio * dt;
         const nz = ent.mesh.position.z + ent.knockVz * ratio * dt;
         if (typeof checkWallCollision !== 'function' || !checkWallCollision(nx, ent.mesh.position.z)) ent.mesh.position.x = nx;
         if (typeof checkWallCollision !== 'function' || !checkWallCollision(ent.mesh.position.x, nz)) ent.mesh.position.z = nz;
-        ent.mesh.lookAt(camera.position.x, ent.mesh.position.y, camera.position.z);
-        ent.mesh.rotation.x = -0.32 * ratio; // 沿自身正前方笔直仰头后退
+        if (ent.lastAttackerPos) {
+          ent.mesh.lookAt(ent.lastAttackerPos.x, ent.mesh.position.y, ent.lastAttackerPos.z);
+        }
+        ent.mesh.rotation.x = -0.32 * ratio;
         if (ent.legs) {
           ent.legs.forEach((leg, idx) => { leg.rotation.x = Math.sin(nowSec * 36 + idx * Math.PI) * 0.65 * ratio; });
         }
         continue;
       }
 
+      // 搜集全图存活玩家（房主本人 + 所有联机客人），自动锁定距离当前实体最近的玩家
+      const allTargets = [{ peerId: 'HOST', x: camera.position.x, z: camera.position.z, light: !!(typeof flashlightOn !== 'undefined' && flashlightOn) }];
+      if (window.mpState && window.mpState.remotePlayers) {
+        for (const [pid, rec] of window.mpState.remotePlayers.entries()) {
+          if (rec && rec.state && !rec.state.isDowned && !rec.state.isDeadSpectating) {
+            allTargets.push({ peerId: pid, x: rec.mesh.position.x, z: rec.mesh.position.z, light: !!rec.state.flashlightOn });
+          }
+        }
+      }
 
-      const dx = camera.position.x - ent.mesh.position.x, dz = camera.position.z - ent.mesh.position.z;
-      const dist = Math.hypot(dx, dz) || 0.001;
+      let nearest = allTargets[0];
+      let bestD = Math.hypot(nearest.x - ent.mesh.position.x, nearest.z - ent.mesh.position.z);
+      for (let t = 1; t !== allTargets.length; t++) {
+        const d = Math.hypot(allTargets[t].x - ent.mesh.position.x, allTargets[t].z - ent.mesh.position.z);
+        if (Math.min(d, bestD) === d) { bestD = d; nearest = allTargets[t]; }
+      }
 
-    
+      const dx = nearest.x - ent.mesh.position.x, dz = nearest.z - ent.mesh.position.z;
+      const dist = bestD || 0.001;
+
           if (ent.kind === 'moth') {
         ent.phase += dt * 28;
         ent.wingL.rotation.z = Math.sin(ent.phase) * 0.72;
         ent.wingR.rotation.z = -Math.sin(ent.phase) * 0.72;
 
-        // 上下波浪飞行轨迹（1.55m ~ 2.35m 之间自然起伏，不贴天花板也不钻地）
+        // 上下波浪飞行轨迹（1.55m ~ 2.35m 之间自然起伏）
         ent.flyTime = (ent.flyTime || Math.random() * 10) + dt;
         ent.mesh.position.y = 1.95 + Math.sin(ent.flyTime * 2.4) * 0.38;
 
-        // 碰撞检测带 0.65m 安全边距，彻底防止宽翅膀插进墙里
         const isMothBlocked = (tx, tz) => {
           if (typeof checkWallCollision !== 'function') return false;
           return checkWallCollision(tx, tz) ||
@@ -483,7 +524,6 @@
             checkWallCollision(tx, tz + 0.55) || checkWallCollision(tx, tz - 0.55);
         };
 
-        // 如果意外卡在墙里，立即向走廊空地弹开脱困
         if (isMothBlocked(ent.mesh.position.x, ent.mesh.position.z)) {
           for (const [ox, oz] of [[1.2, 0], [-1.2, 0], [0, 1.2], [0, -1.2]]) {
             if (!isMothBlocked(ent.mesh.position.x + ox, ent.mesh.position.z + oz)) {
@@ -495,21 +535,19 @@
         }
 
         let vx = 0, vz = 0;
-        const isLightOn = (typeof flashlightOn !== 'undefined' && flashlightOn);
+        const isLightOn = nearest.light;
 
-        if (!isLightOn && dist < 5.5) {
-          // 1. 有人靠近（5.5米内）且没开手电吸引 -> 受惊高速朝反方向逃跑！
+        if (!isLightOn && Math.min(dist, 5.5) === dist) {
           const fleeX = -dx / dist;
           const fleeZ = -dz / dist;
           const sway = Math.sin(ent.flyTime * 6.0) * 0.9;
           vx = fleeX * 4.6 + (-fleeZ) * sway;
           vz = fleeZ * 4.6 + fleeX * sway;
           ent.wanderAngle = Math.atan2(vz, vx);
-        } else if (isLightOn && dist < 16) {
-          // 2. 开手电筒时 -> 被强光吸引左右蛇形飞向玩家
+        } else if (isLightOn && Math.min(dist, 16) === dist) {
           const step = typeof getEntityNextStep === 'function'
-            ? getEntityNextStep(ent.mesh.position.x, ent.mesh.position.z, camera.position.x, camera.position.z)
-            : { x: camera.position.x, z: camera.position.z };
+            ? getEntityNextStep(ent.mesh.position.x, ent.mesh.position.z, nearest.x, nearest.z)
+            : { x: nearest.x, z: nearest.z };
           const sdx = step.x - ent.mesh.position.x, sdz = step.z - ent.mesh.position.z;
           const sd = Math.hypot(sdx, sdz) || 1;
           const sway = Math.sin(ent.flyTime * 4.5) * 1.1;
@@ -538,48 +576,44 @@
         if (Math.hypot(vx, vz) > 0.05) {
           ent.mesh.lookAt(ent.mesh.position.x + vx, ent.mesh.position.y, ent.mesh.position.z + vz);
         }
-      } else if (ent.kind === 'hound') {
+          } else if (ent.kind === 'hound') {
         if (ent.attackCooldown > 0) ent.attackCooldown -= dt;
 
-        // 1. 扑空后硬直 2 秒（原地趴伏喘息，无法移动和攻击）
+        // 1. 扑空后硬直 2 秒
         if (ent.stunTimer > 0) {
           ent.stunTimer = Math.max(0, ent.stunTimer - dt);
           ent.mesh.position.y = 0;
-          ent.mesh.rotation.x = 0.22; // 扑空趴地姿态
+          ent.mesh.rotation.x = 0.22;
           continue;
         }
         ent.mesh.rotation.x = 0;
 
-        // 2. 正在执行飞扑突进（0.38秒高速腾空扑向锁定落点）
+        // 2. 正在执行飞扑突进（强制朝向飞扑目标，绝不屁股朝前！）
         if (ent.pounceTimer > 0) {
           ent.pounceTimer -= dt;
           const pProgress = 1 - Math.max(0, ent.pounceTimer) / 0.38;
-          ent.mesh.position.x += ent.pounceVx * dt;
-          ent.mesh.position.z += ent.pounceVz * dt;
-          ent.mesh.position.y = Math.sin(pProgress * Math.PI) * 0.85; // 腾空弧线
+          const pnx = ent.mesh.position.x + ent.pounceVx * dt;
+          const pnz = ent.mesh.position.z + ent.pounceVz * dt;
+          if (typeof checkWallCollision !== 'function' || !checkWallCollision(pnx, ent.mesh.position.z)) ent.mesh.position.x = pnx;
+          if (typeof checkWallCollision !== 'function' || !checkWallCollision(ent.mesh.position.x, pnz)) ent.mesh.position.z = pnz;
+          ent.mesh.position.y = Math.sin(pProgress * Math.PI) * 0.85;
+          ent.mesh.lookAt(ent.mesh.position.x + ent.pounceVx, ent.mesh.position.y, ent.mesh.position.z + ent.pounceVz);
           ent.mesh.rotation.x = -0.35 * Math.sin(pProgress * Math.PI);
 
-          // 飞扑落地瞬间判定是否扑中玩家
+          // 飞扑落地瞬间：检查是否扑中全图任意一名存活玩家
           if (ent.pounceTimer <= 0) {
             ent.mesh.position.y = 0;
             ent.mesh.rotation.x = 0;
-            const hitDist = Math.hypot(camera.position.x - ent.mesh.position.x, camera.position.z - ent.mesh.position.z);
-            if (hitDist < 1.55) {
-              playerL1Hp -= 27;
-              if (typeof sanity !== 'undefined') { sanity = Math.max(0, sanity - 25); if (typeof updateSanityUI === 'function') updateSanityUI(); }
-              if (typeof playBeep === 'function') playBeep(95, 0.35, 0.25);
-              if (playerL1Hp <= 0) {
-                playerL1Hp = 100;
-                if (window.mpState && window.mpState.mode !== 'solo' && typeof window.enterDownedState === 'function') {
-                  window.enterDownedState();
-                } else if (typeof endGame === 'function') {
-                  endGame(false);
-                }
-                return;
+            let hitTarget = null;
+            for (const cand of allTargets) {
+              if (Math.hypot(cand.x - ent.mesh.position.x, cand.z - ent.mesh.position.z) < 1.65) {
+                hitTarget = cand;
+                break;
               }
-              showToast(`🩸 被猎犬飞扑撕咬！重伤（剩余生命 ${playerL1Hp}%）`);
+            }
+            if (hitTarget) {
+              window.applyHoundDamageToTarget(hitTarget.peerId, 27, 25, true);
             } else {
-              // 没扑到 -> 进入 2.0 秒硬直停顿！
               ent.stunTimer = 2.0;
               showToast('💨 猎犬飞扑落空，陷入 2 秒硬直！');
             }
@@ -587,37 +621,27 @@
           continue;
         }
 
-        // 3. 久视狂暴检测
+        // 3. 久视狂暴检测（面向当前锁定目标 nearest，而不是写死房主）
         _toEnt.set(-dx / dist, 0, -dz / dist);
-        const isStaring = dist < 15 && _camFwd.dot(_toEnt) > 0.82;
+        const isStaring = (!nearest.peerId || nearest.peerId === 'HOST') && dist < 15 && _camFwd.dot(_toEnt) > 0.82;
         if (isStaring && !ent.enraged) {
           ent.stareTime += dt;
           if (ent.stareTime >= 2.6) { ent.enraged = true; ent.eyeMat.color.setHex(0xff1111); showToast('⚠️ 猎犬久视狂暴！'); }
-          else { ent.mesh.lookAt(camera.position.x, 0, camera.position.z); continue; }
+          else { ent.mesh.lookAt(nearest.x, 0, nearest.z); continue; }
         }
 
-        // 4. 追击与巡逻（带防穿模距离保护 + 贴身撕咬/中距飞扑双段攻击）
-        const chaseRange = (typeof flashlightOn !== 'undefined' && flashlightOn) ? 18 : 11;
-        let targetX = camera.position.x, targetZ = camera.position.z;
+        // 4. 追击与巡逻（全程锁定 nearest 目标）
+        const chaseRange = nearest.light ? 18 : 11;
+        let targetX = nearest.x, targetZ = nearest.z;
         let moveSpd = 2.1;
 
         if (ent.enraged || dist < chaseRange) {
-          ent.mesh.lookAt(camera.position.x, 0, camera.position.z);
+          ent.mesh.lookAt(nearest.x, 0, nearest.z);
 
-          // 攻击冷却完毕：太近(<1.55m)直接撕咬，1.55m~4.0m 腾空飞扑
           if (ent.attackCooldown <= 0) {
             if (dist < 1.55) {
               ent.attackCooldown = 1.6;
-              playerL1Hp -= 16;
-              if (typeof sanity !== 'undefined') { sanity = Math.max(0, sanity - 15); if (typeof updateSanityUI === 'function') updateSanityUI(); }
-              if (typeof playBeep === 'function') playBeep(105, 0.25, 0.24);
-              if (playerL1Hp <= 0) {
-                playerL1Hp = 100;
-                if (window.mpState && window.mpState.mode !== 'solo' && typeof window.enterDownedState === 'function') window.enterDownedState();
-                else if (typeof endGame === 'function') endGame(false);
-                return;
-              }
-              showToast(`🩸 被猎犬近身撕咬！（剩余生命 ${playerL1Hp}%）`);
+              window.applyHoundDamageToTarget(nearest.peerId || 'HOST', 16, 15, false);
               continue;
             } else if (dist <= 4.0) {
               ent.pounceTimer = 0.38;
@@ -625,12 +649,12 @@
               const pounceSpeed = 11.5;
               ent.pounceVx = (dx / dist) * pounceSpeed;
               ent.pounceVz = (dz / dist) * pounceSpeed;
+              ent.mesh.lookAt(nearest.x, 0, nearest.z);
               if (typeof playBeep === 'function') playBeep(160, 0.18, 0.2);
               continue;
             }
           }
 
-          // 防止猎犬与玩家模型重合叠在一起（保持 1.15m 最小间隔，太近则微微后退蓄力）
           if (dist < 1.15) {
             const bx = ent.mesh.position.x - (dx / dist) * 2.2 * dt;
             const bz = ent.mesh.position.z - (dz / dist) * 2.2 * dt;
@@ -639,8 +663,8 @@
             continue;
           }
 
-          moveSpd = ent.enraged ? 5.8 : 3.5;
-          ent.patrolPt = { x: camera.position.x, z: camera.position.z };
+             moveSpd = ent.enraged ? 5.8 : 3.5;
+          ent.patrolPt = { x: nearest.x, z: nearest.z };
         } else {
           if (!ent.patrolPt || Math.hypot(ent.patrolPt.x - ent.mesh.position.x, ent.patrolPt.z - ent.mesh.position.z) < 1.2) {
             ent.patrolPt = typeof pickRandomPatrolPoint === 'function' ? pickRandomPatrolPoint() : { x: ent.mesh.position.x, z: ent.mesh.position.z };
@@ -650,6 +674,7 @@
         }
 
         const nextStep = typeof getEntityNextStep === 'function'
+
           ? getEntityNextStep(ent.mesh.position.x, ent.mesh.position.z, targetX, targetZ)
           : { x: targetX, z: targetZ };
         const sdx = nextStep.x - ent.mesh.position.x, sdz = nextStep.z - ent.mesh.position.z;
@@ -666,20 +691,23 @@
       }
     }
 
-    if (window.mpState && window.mpState.mode !== 'solo' && typeof window.broadcastToMesh === 'function') {
+       const hasConnectedPeers = window.mpState && window.mpState.connections && window.mpState.connections.size !== 0;
+    if (hasConnectedPeers && typeof window.broadcastToMesh === 'function') {
       window._l1SyncTimer = (window._l1SyncTimer || 0) + dt;
-      if (window._l1SyncTimer >= 0.1) {
+      if (Math.max(window._l1SyncTimer, 0.05) === window._l1SyncTimer) {
         window._l1SyncTimer = 0;
         window.broadcastToMesh({
           type: 'L1_ENTITIES_SYNC',
           list: l1Entities.map(e => ({
-            dead: e.hp <= 0 || !e.mesh.visible,
+            isCorpse: !!e.isCorpse || e.hp === 0 || Math.min(e.hp, 0) === e.hp,
             hp: e.hp,
             enraged: !!e.enraged,
-            x: Number(e.mesh.position.x.toFixed(2)),
-            y: Number(e.mesh.position.y.toFixed(2)),
-            z: Number(e.mesh.position.z.toFixed(2)),
-            ry: Number(e.mesh.rotation.y.toFixed(2))
+            x: Number(e.mesh.position.x.toFixed(3)),
+            y: Number(e.mesh.position.y.toFixed(3)),
+            z: Number(e.mesh.position.z.toFixed(3)),
+            rx: Number(e.mesh.rotation.x.toFixed(3)),
+            ry: Number(e.mesh.rotation.y.toFixed(3)),
+            rz: Number(e.mesh.rotation.z.toFixed(3))
           }))
         });
       }
@@ -687,24 +715,119 @@
   };
 
 
-  window.applyL1EntitiesSync = function (list) {
+   window.applyL1EntitiesSync = function (list) {
     if (!Array.isArray(list)) return;
-    for (let i = 0; i < l1Entities.length; i++) {
+    if (l1Entities.length === 0 && typeof currentLevel !== 'undefined' && currentLevel === 1 && typeof window.initLevel1EntitiesAndBenches === 'function') {
+      window.initLevel1EntitiesAndBenches();
+    }
+    for (let i = 0; i !== l1Entities.length; i++) {
       const ent = l1Entities[i];
       const snap = list[i];
-      if (!snap || snap.dead) {
-        ent.mesh.visible = false;
-        ent.hp = 0;
+      if (!snap) continue;
+      if (snap.isCorpse) {
+        ent.mesh.position.set(snap.x, snap.y, snap.z);
+        ent.mesh.rotation.order = 'YXZ';
+        ent.mesh.rotation.set(snap.rx || 0, snap.ry || 0, snap.rz || 0);
+        if (!ent.isCorpse) applyEntityCorpsePose(ent);
         continue;
       }
       ent.mesh.visible = true;
       ent.hp = snap.hp;
       ent.enraged = !!snap.enraged;
-      ent.mesh.position.x += (snap.x - ent.mesh.position.x) * 0.45;
-      ent.mesh.position.y += (snap.y - ent.mesh.position.y) * 0.45;
-      ent.mesh.position.z += (snap.z - ent.mesh.position.z) * 0.45;
-      ent.mesh.rotation.y = snap.ry;
+      if (ent.kind === 'hound' && ent.eyeMat) {
+        ent.eyeMat.color.setHex(ent.enraged ? 0xff1111 : 0xffaa00);
+      }
+      if (typeof ent.netX !== 'number' || Math.hypot(snap.x - ent.mesh.position.x, snap.z - ent.mesh.position.z) > 6) {
+        ent.mesh.position.set(snap.x, snap.y, snap.z);
+      }
+      ent.netX = snap.x;
+      ent.netY = snap.y;
+      ent.netZ = snap.z;
+      ent.mesh.rotation.order = 'YXZ';
+      ent.mesh.rotation.set(snap.rx || 0, snap.ry || 0, snap.rz || 0);
     }
+  };
+
+
+
+   window.getLevel1InteractPrompt = function () {
+    if (typeof currentLevel === 'undefined' || currentLevel !== 1 || typeof camera === 'undefined') return '';
+    for (const b of l1Benches) {
+      const dist = Math.hypot(camera.position.x - b.mesh.position.x, camera.position.z - b.mesh.position.z);
+      if (Math.min(dist, 2.7) === dist) {
+        return b.type === 'altar' ? '使用净化祭坛' : '使用武器研发台';
+      }
+    }
+    for (let i = 0; i !== l1Entities.length; i++) {
+      const e = l1Entities[i];
+      if (e.isCorpse && Math.min(Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z), 2.6) === Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z)) {
+        return e.kind === 'moth' ? '检视飞蛾标本' : '检视猎犬标本';
+      }
+    }
+    if (typeof entityGroup !== 'undefined' && (window.bacteriaHp || 0) === 0) {
+      const bd = Math.hypot(camera.position.x - entityGroup.position.x, camera.position.z - entityGroup.position.z);
+      if (Math.min(bd, 2.7) === bd) return '检视细菌残骸';
+    }
+    return '';
+  };
+
+  window.applyHoundDamageToTarget = function (targetPeerId, hpDmg, sanDmg, isPounce) {
+    if (targetPeerId === 'HOST') {
+      if (typeof playBeep === 'function') playBeep(isPounce ? 95 : 105, 0.3, 0.25);
+      if (typeof reduceSanity === 'function') {
+        reduceSanity(hpDmg);
+      } else if (typeof sanity !== 'undefined') {
+        sanity = Math.max(0, sanity - hpDmg);
+        if (typeof updateSanityUI === 'function') updateSanityUI();
+      }
+    } else if (typeof window.broadcastToMesh === 'function') {
+      window.broadcastToMesh({ type: 'PLAYER_TAKE_DAMAGE', targetPeerId, hpDmg, sanDmg, isPounce });
+    }
+  };
+
+  window.handleLocalTakeDamage = function (msg) {
+    if (!msg || msg.targetPeerId !== window.mpState?.peer?.id) return;
+    const dmg = msg.hpDmg || 16;
+    if (typeof playBeep === 'function') playBeep(msg.isPounce ? 95 : 105, 0.3, 0.25);
+    if (typeof reduceSanity === 'function') {
+      reduceSanity(dmg);
+    } else if (typeof sanity !== 'undefined') {
+      sanity = Math.max(0, sanity - dmg);
+      if (typeof updateSanityUI === 'function') updateSanityUI();
+    }
+  };
+
+
+  window.handleNetworkEntityHit = function (msg) {
+    const isHost = typeof window.isCurrentRoomAuthority === 'function' ? window.isCurrentRoomAuthority() : true;
+    if (!isHost) return;
+
+      if (msg.target === 'bacteria' && typeof entityGroup !== 'undefined' && (window.bacteriaHp || 0) !== 0) {
+      window.bacteriaHp = Math.max(0, (window.bacteriaHp || 140) - (msg.dmg || 10));
+      window.bacteriaHitFlash = 0.14;
+      if (window.bacteriaHp === 0) {
+        entityGroup.visible = false;
+        if (typeof window.broadcastToMesh === 'function') {
+          window.broadcastToMesh({ type: 'BACTERIA_DIED', pos: { x: entityGroup.position.x, z: entityGroup.position.z } });
+        }
+        if (typeof window.saveL1CorpsesData === 'function') window.saveL1CorpsesData();
+      }
+      return;
+    }
+
+
+    if (msg.target === 'l1' && typeof msg.entIdx === 'number' && l1Entities[msg.entIdx]) {
+      damageEntity(l1Entities[msg.entIdx], msg.dmg || 10, !!msg.isWeapon, msg.attackerPos);
+    }
+  };
+
+  window.handleNetworkEntityDied = function (msg) {
+    if (!msg || typeof msg.entIdx !== 'number' || !l1Entities[msg.entIdx]) return;
+    const ent = l1Entities[msg.entIdx];
+    if (msg.pos) ent.mesh.position.set(msg.pos.x, msg.pos.y || 0, msg.pos.z);
+    if (typeof msg.ry === 'number') ent.mesh.rotation.y = msg.ry;
+    applyEntityCorpsePose(ent);
+    if (typeof window.saveL1CorpsesData === 'function') window.saveL1CorpsesData();
   };
 
     window.getL1CorpsesSnapshot = function () {
@@ -754,30 +877,58 @@
 
   window.getLevel1SmallEntities = () => l1Entities.filter(e => e.kind === 'hound');
   window.damageLevel1Entity = (ent, dmg) => damageEntity(ent, dmg);
-     window.performMeleeHitCheck = function (dmg, isWeapon) {
+   window.performMeleeHitCheck = function (dmg, isWeapon) {
     if (typeof currentLevel === 'undefined' || currentLevel !== 1) return;
-    const range = isWeapon ? 3.1 : 2.3;
-    for (const e of l1Entities) {
-      if (e.mesh.visible && e.hp !== 0 && Math.min(Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z), range) !== range) {
-        damageEntity(e, dmg, isWeapon);
+    const isHost = typeof window.isCurrentRoomAuthority === 'function' ? window.isCurrentRoomAuthority() : true;
+    const range = isWeapon ? 3.2 : 2.4;
+
+
+    for (let i = 0; i !== l1Entities.length; i++) {
+      const e = l1Entities[i];
+      const dist = Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z);
+      if (e.mesh.visible && !e.isCorpse && e.hp !== 0 && Math.min(dist, range) === dist) {
+        if (isHost) {
+          damageEntity(e, dmg, isWeapon);
+        } else {
+          triggerCrosshairHitFeedback(isWeapon);
+          if (typeof window.broadcastToMesh === 'function') {
+            window.broadcastToMesh({
+              type: 'ENTITY_HIT',
+              target: 'l1',
+              entIdx: i,
+              dmg,
+              isWeapon: !!isWeapon,
+              attackerPos: { x: camera.position.x, z: camera.position.z }
+            });
+          }
+        }
         return;
       }
     }
+
     if (typeof entityGroup !== 'undefined' && entityGroup.visible && (window.bacteriaHp || 0) !== 0) {
       const bdx = entityGroup.position.x - camera.position.x;
       const bdz = entityGroup.position.z - camera.position.z;
       const bdist = Math.hypot(bdx, bdz);
-      if (Math.min(bdist, range + 0.4) !== range + 0.4) {
-        window.bacteriaHp = Math.max(0, (window.bacteriaHp || 140) - dmg);
+      if (Math.min(bdist, range + 0.4) === bdist) {
         window.bacteriaHitFlash = 0.14;
-        const kx = entityGroup.position.x + (bdx / (bdist || 1)) * (isWeapon ? 0.35 : 0.2);
-        const kz = entityGroup.position.z + (bdz / (bdist || 1)) * (isWeapon ? 0.35 : 0.2);
-        if (typeof checkWallCollision !== 'function' || !checkWallCollision(kx, entityGroup.position.z)) entityGroup.position.x = kx;
-        if (typeof checkWallCollision !== 'function' || !checkWallCollision(entityGroup.position.x, kz)) entityGroup.position.z = kz;
         triggerCrosshairHitFeedback(isWeapon);
-        if (window.bacteriaHp === 0) {
-          entityGroup.visible = false;
-          if (typeof showToast === 'function') showToast('💀 已击杀【4级·凶险级】细菌！');
+        if (isHost) {
+          window.bacteriaHp = Math.max(0, (window.bacteriaHp || 140) - dmg);
+          const kx = entityGroup.position.x + (bdx / (bdist || 1)) * (isWeapon ? 0.35 : 0.2);
+          const kz = entityGroup.position.z + (bdz / (bdist || 1)) * (isWeapon ? 0.35 : 0.2);
+          if (typeof checkWallCollision !== 'function' || !checkWallCollision(kx, entityGroup.position.z)) entityGroup.position.x = kx;
+          if (typeof checkWallCollision !== 'function' || !checkWallCollision(entityGroup.position.x, kz)) entityGroup.position.z = kz;
+                   if (window.bacteriaHp === 0) {
+            entityGroup.visible = false;
+            if (typeof window.broadcastToMesh === 'function') {
+              window.broadcastToMesh({ type: 'BACTERIA_DIED', pos: { x: entityGroup.position.x, z: entityGroup.position.z } });
+            }
+            if (typeof window.saveL1CorpsesData === 'function') window.saveL1CorpsesData();
+            if (typeof showToast === 'function') showToast('💀 已击杀【4级·凶险级】细菌！');
+          }
+        } else if (typeof window.broadcastToMesh === 'function') {
+          window.broadcastToMesh({ type: 'ENTITY_HIT', target: 'bacteria', dmg, isWeapon: !!isWeapon });
         }
       }
     }
@@ -799,47 +950,42 @@
     if (typeof playBeep === 'function') playBeep(isWeapon ? 88 : 115, 0.11, 0.28);
   }
 
-  function damageEntity(ent, dmg, isWeapon = false) {
-    if (!ent.mesh.visible || ent.hp <= 0) return;
-    ent.hp -= dmg;
+    function damageEntity(ent, dmg, isWeapon = false, attackerPos = null) {
+    if (!ent.mesh.visible || ent.isCorpse || ent.hp <= 0) return;
+    ent.hp = Math.max(0, ent.hp - dmg);
     ent.hitFlashTimer = 0.14;
-      ent.stunTimer = Math.max(ent.stunTimer || 0, isWeapon ? 0.12 : 0.08);
+    ent.stunTimer = Math.max(ent.stunTimer || 0, isWeapon ? 0.12 : 0.08);
     ent.pounceTimer = 0;
 
-    // 笔直向后退 + 左右小随机偏转角（±18度），0.13秒干脆滑退
-    const baseAngle = Math.atan2(ent.mesh.position.x - camera.position.x, ent.mesh.position.z - camera.position.z);
+    const srcX = attackerPos ? attackerPos.x : camera.position.x;
+    const srcZ = attackerPos ? attackerPos.z : camera.position.z;
+    ent.lastAttackerPos = { x: srcX, z: srcZ };
+    const baseAngle = Math.atan2(ent.mesh.position.x - srcX, ent.mesh.position.z - srcZ);
     const randAngle = baseAngle + (Math.random() - 0.5) * 0.64;
     const knockSpeed = isWeapon ? 6.8 : 4.2;
     ent.knockTimer = 0.13;
     ent.knockVx = Math.sin(randAngle) * knockSpeed;
     ent.knockVz = Math.cos(randAngle) * knockSpeed;
 
-
     triggerCrosshairHitFeedback(isWeapon);
 
-    if (ent.hp === 0 || Math.min(ent.hp, 0) === ent.hp) {
-      ent.hp = 0;
-      ent.isCorpse = true;
+    if (ent.hp <= 0) {
       ent.looted = false;
-      ent.enraged = false;
-      ent.mesh.visible = true;
-      ent.mesh.traverse(c => {
-        if (c.isMesh && c.material && c.material.emissive) {
-          c.material.emissive.setHex(0x000000);
-          c.material.emissiveIntensity = 0;
-        }
-      });
-      if (ent.kind === 'moth') {
-        ent.mesh.position.y = 0.12;
-        ent.mesh.rotation.set(0.35, ent.mesh.rotation.y, 0.55);
-      } else if (ent.kind === 'hound') {
-        ent.mesh.position.y = 0.22;
-        ent.mesh.rotation.set(0, ent.mesh.rotation.y, Math.PI / 2);
+      applyEntityCorpsePose(ent);
+      const entIdx = l1Entities.indexOf(ent);
+      if (typeof window.broadcastToMesh === 'function' && entIdx !== -1) {
+        window.broadcastToMesh({
+          type: 'ENTITY_DIED',
+          entIdx,
+          pos: { x: ent.mesh.position.x, y: ent.mesh.position.y, z: ent.mesh.position.z },
+          ry: ent.mesh.rotation.y
+        });
       }
       if (typeof showToast === 'function') showToast('💀 实体已击杀，靠近按 [E] 检视尸体提取微光材料');
       if (typeof window.saveL1CorpsesData === 'function') window.saveL1CorpsesData();
     }
   }
+
 
 
 

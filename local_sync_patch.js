@@ -341,14 +341,20 @@
     if (typeof window.joinMultiplayerRoom !== 'function' || window.joinMultiplayerRoom.__approvalPatched) return;
     const origJoin = window.joinMultiplayerRoom;
 
-    window.joinMultiplayerRoom = function (inputCode) {
+      window.joinMultiplayerRoom = function (inputCode) {
       const cleanCode = String(inputCode || '').trim().toUpperCase();
       if (cleanCode.length < 4) return alert('请输入正确的 6 位房间码！');
+      if (window.mpState && window.mpState.roomCode === cleanCode && window.mpState.mode !== 'solo') {
+        if (typeof showToast === 'function') showToast('你已经在当前房间中了！');
+        return;
+      }
       if (typeof Peer === 'undefined') return alert('PeerJS 联机库尚未加载完成！');
 
-      if (typeof showToast === 'function') showToast(`⏳ 已向房间 [${cleanCode}] 发送加入申请，等待房主同意...`);
+          if (typeof showToast === 'function') showToast(`⏳ 已向房间 [${cleanCode}] 发送加入申请，等待房主同意...`);
 
-     const reqPeer = new Peer(window.PEER_CONFIG || { debug: 0 });
+
+      const reqId = 'BR3D_REQ_' + Date.now() + '_' + Math.floor(Math.random() * 9999);
+      const reqPeer = new Peer(reqId, window.PEER_CONFIG || { debug: 0 });
       let handled = false;
       const cleanup = () => { try { reqPeer.destroy(); } catch (e) {} };
 
@@ -441,29 +447,41 @@
   setInterval(() => {
     hookLobbySlideUp();
     patchJoinWithApproval();
-
-    // 1. 房主游戏节点监听【ROOM_JOIN_REQUEST】进房申请
-    const gamePeer = window.mpState && window.mpState.peer;
-    if (gamePeer && !gamePeer.__joinApprovalHooked) {
-      gamePeer.__joinApprovalHooked = true;
-      gamePeer.on('connection', (conn) => {
-        conn.on('data', (msg) => {
-          if (msg && msg.type === 'ROOM_JOIN_REQUEST') {
-            showRoomJoinApproval(
-              msg.fromUser || '未知探索者',
-              () => {
-                if (conn.open) conn.send({ type: 'ROOM_JOIN_APPROVED' });
-                setTimeout(() => { try { conn.close(); } catch (e) {} }, 600);
-              },
-              () => {
-                if (conn.open) conn.send({ type: 'ROOM_JOIN_REJECTED' });
-                setTimeout(() => { try { conn.close(); } catch (e) {} }, 600);
+    // 1. 房主或继任房主游戏节点监听【ROOM_JOIN_REQUEST】进房申请（严格过滤自身 PeerID 与重复连接）
+    const activeHostPeers = [window.mpState && window.mpState.peer, window._hostRelayPeer].filter(Boolean);
+    activeHostPeers.forEach((gamePeer) => {
+      if (gamePeer && !gamePeer.__joinApprovalHooked) {
+        gamePeer.__joinApprovalHooked = true;
+        gamePeer.on('connection', (conn) => {
+          if (!conn || conn.peer === window.mpState?.peer?.id || conn.peer === window._hostRelayPeer?.id) return;
+          conn.on('data', (msg) => {
+            if (msg && msg.type === 'ROOM_JOIN_REQUEST') {
+              if (conn.__reqHandled) return;
+              conn.__reqHandled = true;
+              const requester = msg.fromUser || '未知探索者';
+              if (requester === window.accountState?.username) {
+                try { conn.close(); } catch (e) {}
+                return;
               }
-            );
-          }
+              showRoomJoinApproval(
+                requester,
+
+
+                () => {
+                  if (conn.open) conn.send({ type: 'ROOM_JOIN_APPROVED' });
+                  setTimeout(() => { try { conn.close(); } catch (e) {} }, 600);
+                },
+                () => {
+                  if (conn.open) conn.send({ type: 'ROOM_JOIN_REJECTED' });
+                  setTimeout(() => { try { conn.close(); } catch (e) {} }, 600);
+                }
+              );
+            }
+          });
         });
-      });
-    }
+      }
+    });
+
 
     // 2. 在线信标监听【PULL_ID_SAVE】按玩家 ID 检索拉取异地存档
     const pPeer = window.mpState && window.mpState.presencePeer;

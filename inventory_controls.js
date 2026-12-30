@@ -379,17 +379,20 @@ btnLight.addEventListener('touchstart', handleLightBtn, { passive: false });
 btnLight.addEventListener('mousedown', handleLightBtn);
 btnSprint.addEventListener('touchstart', handleSprintBtn, { passive: false });
 btnSprint.addEventListener('mousedown', handleSprintBtn);
-// === 移动端专属战术动作按钮组（攻击 / 跳跃 / 下蹲滑铲 / 丢弃） ===
+// === 移动端专属战术动作按钮组（自适应 vmin + 右下角圆形扇形弧形排列） ===
 (function initMobileTacticalButtons() {
   const mc = document.getElementById('mobile-controls');
   if (!mc || document.getElementById('btn-mobile-attack')) return;
+
+  // 将容器改为右下角自适应扇形锚点区，彻底告别溢屏竖排
+  mc.style.cssText = 'position:fixed; right:max(14px, 3vw); bottom:max(16px, 3vh); width:clamp(185px, 34vmin, 250px); height:clamp(185px, 34vmin, 250px); display:block; pointer-events:none; z-index:22;';
 
   const makeActBtn = (id, label, borderColor, bgColor, onTrigger) => {
     const b = document.createElement('button');
     b.id = id;
     b.className = 'touch-btn';
     b.innerText = label;
-    b.style.cssText = `width:54px; height:54px; border-radius:50%; border:2px solid ${borderColor}; background:${bgColor}; color:#fff; font-weight:bold; font-size:12px; display:flex; align-items:center; justify-content:center; touch-action:none; user-select:none;`;
+    b.style.cssText = `position:absolute; border-radius:50%; border:2px solid ${borderColor}; background:${bgColor}; color:#fff; font-weight:bold; display:flex; align-items:center; justify-content:center; touch-action:none; user-select:none; pointer-events:auto; box-shadow:0 3px 12px rgba(0,0,0,0.65); padding:0;`;
     let lastTap = 0;
     const handler = (e) => {
       if (e.cancelable) e.preventDefault();
@@ -405,18 +408,73 @@ btnSprint.addEventListener('mousedown', handleSprintBtn);
     return b;
   };
 
-  makeActBtn('btn-mobile-attack', '攻击', '#f87171', 'rgba(140, 32, 32, 0.78)', () => {
+  const btnAtk = makeActBtn('btn-mobile-attack', '攻击', '#f87171', 'rgba(155, 32, 32, 0.82)', () => {
     if (typeof window.triggerMeleeAttack === 'function') window.triggerMeleeAttack();
   });
-  makeActBtn('btn-mobile-jump', '跳跃', '#60a5fa', 'rgba(30, 64, 120, 0.75)', () => {
+  const btnJump = makeActBtn('btn-mobile-jump', '跳跃', '#60a5fa', 'rgba(30, 64, 120, 0.78)', () => {
     if (typeof window.triggerPlayerJump === 'function') window.triggerPlayerJump();
   });
-  makeActBtn('btn-mobile-slide', '蹲/铲', '#fbbf24', 'rgba(120, 82, 20, 0.75)', () => {
+  const btnSlide = makeActBtn('btn-mobile-slide', '蹲/铲', '#fbbf24', 'rgba(120, 82, 20, 0.78)', () => {
     if (typeof window.triggerPlayerCrouchOrSlide === 'function') window.triggerPlayerCrouchOrSlide();
   });
-  makeActBtn('btn-mobile-drop', '丢弃', '#a3a3a3', 'rgba(55, 55, 55, 0.72)', () => {
+  const btnDrop = makeActBtn('btn-mobile-drop', '丢弃', '#a3a3a3', 'rgba(55, 55, 55, 0.76)', () => {
     if (typeof window.dropCurrentOrSelectedItem === 'function') window.dropCurrentOrSelectedItem();
   });
+
+  // 圆形扇形布局定位（以右下角攻击大键为圆心，外环卫星按钮按弧度均匀分布）
+  const applyArcLayout = () => {
+    const mainSize = 'clamp(56px, 11.5vmin, 74px)';
+    const subSize  = 'clamp(42px, 8.6vmin, 54px)';
+    const fontMain = 'clamp(13px, 2.4vmin, 16px)';
+    const fontSub  = 'clamp(10px, 1.9vmin, 12.5px)';
+
+    // 右下角核心主按钮：攻击
+    Object.assign(btnAtk.style, {
+      right: '2%', bottom: '2%', width: mainSize, height: mainSize, fontSize: fontMain
+    });
+
+    // 外圈扇形卫星按钮（按极坐标角度从正上方 90° 逆时针弧形展开到正左方 180°）
+    const orbitBtns = [
+      { el: btnJump,  deg: 92 },   // 正上方偏左：跳跃
+      { el: btnSprint, deg: 122 }, // 左上方：冲刺
+      { el: btnSlide, deg: 152 },  // 左偏上：蹲/铲
+      { el: btnDrop,  deg: 180 }   // 正左方：丢弃
+    ];
+    orbitBtns.forEach(({ el, deg }) => {
+      if (!el) return;
+      const rad = (deg * Math.PI) / 180;
+      const rPct = 58; // 扇形半径百分比
+      const rightPct = 6 - Math.cos(rad) * rPct;
+      const bottomPct = 6 + Math.sin(rad) * rPct;
+      Object.assign(el.style, {
+        position: 'absolute',
+        right: rightPct.toFixed(1) + '%',
+        bottom: bottomPct.toFixed(1) + '%',
+        width: subSize,
+        height: subSize,
+        fontSize: fontSub,
+        pointerEvents: 'auto'
+      });
+    });
+
+    // 手电/饮用功能按钮放在攻击键内侧斜上方（不与外圈冲突）
+    if (btnLight) {
+      Object.assign(btnLight.style, {
+        position: 'absolute',
+        right: '36%',
+        bottom: '34%',
+        width: subSize,
+        height: subSize,
+        fontSize: fontSub,
+        pointerEvents: 'auto',
+        border: '2px solid #fde047',
+        background: 'rgba(65, 58, 22, 0.84)'
+      });
+    }
+  };
+
+  applyArcLayout();
+  window.addEventListener('resize', applyArcLayout);
 })();
 
 
@@ -960,6 +1018,8 @@ function checkEnvironmentOnly(nx, nz) {
 }
 
 function checkWallCollision(nx, nz) {
+  if (!Number.isFinite(nx) || !Number.isFinite(nz)) return true;
+
   // 1. 马尼拉 4 扇独立木门实体 OBB 碰撞箱（关门时挡住，开门后可穿行）
   if (typeof manilaDoors !== 'undefined') {
     for (const d of manilaDoors) {
@@ -1002,14 +1062,16 @@ function checkWallCollision(nx, nz) {
   // 4. 十字薄隔断墙（半厚0.21m）、粗/细柱子与3号窥视墙碰撞（与渲染 1:1 严格对齐）
   const wallHalfThick = 0.21;
   const checkPad = PLAYER_RADIUS + 0.5;
-  const minC = Math.floor((nx - checkPad + CELL_SIZE / 2) / CELL_SIZE);
-  const maxC = Math.floor((nx + checkPad + CELL_SIZE / 2) / CELL_SIZE);
-  const minR = Math.floor((nz - checkPad + CELL_SIZE / 2) / CELL_SIZE);
-  const maxR = Math.floor((nz + checkPad + CELL_SIZE / 2) / CELL_SIZE);
+  const maxRows = Array.isArray(MAZE) ? MAZE.length : ROWS;
+  const maxCols = (Array.isArray(MAZE) && MAZE[0]) ? MAZE[0].length : COLS;
+  const minC = Math.max(-1, Math.floor((nx - checkPad + CELL_SIZE / 2) / CELL_SIZE));
+  const maxC = Math.min(maxCols, Math.floor((nx + checkPad + CELL_SIZE / 2) / CELL_SIZE));
+  const minR = Math.max(-1, Math.floor((nz - checkPad + CELL_SIZE / 2) / CELL_SIZE));
+  const maxR = Math.min(maxRows, Math.floor((nz + checkPad + CELL_SIZE / 2) / CELL_SIZE));
 
   for (let r = minR; r <= maxR; r++) {
     for (let c = minC; c <= maxC; c++) {
-      const cell = (r < 0 || r >= ROWS || c < 0 || c >= COLS) ? 1 : MAZE[r][c];
+      const cell = (r < 0 || r >= maxRows || c < 0 || c >= maxCols || !MAZE[r]) ? 1 : MAZE[r][c];
       const cx = c * CELL_SIZE;
       const cz = r * CELL_SIZE;
 
@@ -1018,10 +1080,10 @@ function checkWallCollision(nx, nz) {
         if (typeof exitDoorOpened !== 'undefined' && exitDoorOpened && typeof exitPos !== 'undefined' && Math.hypot(nx - exitPos.x, nz - exitPos.z) < 1.45) {
           continue;
         }
-        const isWallN = r > 0 && (MAZE[r - 1][c] === 1 || MAZE[r - 1][c] === 3);
-        const isWallS = r + 1 < ROWS && (MAZE[r + 1][c] === 1 || MAZE[r + 1][c] === 3);
-        const isWallW = c > 0 && (MAZE[r][c - 1] === 1 || MAZE[r][c - 1] === 3);
-        const isWallE = c + 1 < COLS && (MAZE[r][c + 1] === 1 || MAZE[r][c + 1] === 3);
+        const isWallN = r > 0 && MAZE[r - 1] && (MAZE[r - 1][c] === 1 || MAZE[r - 1][c] === 3);
+        const isWallS = r + 1 < maxRows && MAZE[r + 1] && (MAZE[r + 1][c] === 1 || MAZE[r + 1][c] === 3);
+        const isWallW = c > 0 && MAZE[r] && (MAZE[r][c - 1] === 1 || MAZE[r][c - 1] === 3);
+        const isWallE = c + 1 < maxCols && MAZE[r] && (MAZE[r][c + 1] === 1 || MAZE[r][c + 1] === 3);
 
         if (isWallW || isWallE || (!isWallN && !isWallS)) {
           if (Math.abs(nx - cx) < CELL_SIZE / 2 + PLAYER_RADIUS && Math.abs(nz - cz) < wallHalfThick + PLAYER_RADIUS) {
@@ -1035,7 +1097,7 @@ function checkWallCollision(nx, nz) {
         }
           } else if (cell === 3) {
         // 3号窥视缝碰撞箱：与渲染完全一致，两片墙有实体碰撞，中间 0.45m 细缝无空气墙
-        const isWallLR = (MAZE[r][c - 1] === 1 || MAZE[r][c + 1] === 1);
+        const isWallLR = MAZE[r] && (MAZE[r][c - 1] === 1 || MAZE[r][c + 1] === 1);
         const gapWidth = 0.45;
         const halfPiece = (CELL_SIZE - gapWidth) / 2;
         const offset = halfPiece / 2 + gapWidth / 2;

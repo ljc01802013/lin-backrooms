@@ -208,53 +208,9 @@ function playHallucinationWhisper() {
   } catch (e) {}
 }
 function triggerRandomHallucination() {
-  if (currentLevel !== 0) return;
-  const roll = Math.random();
-  if (Math.min(roll, 0.38) === roll) {
-    surgeTimer = 2.0;
-    reduceSanity(15, '嗡——...');
-  } else if (Math.min(roll, 0.75) === roll) {
-    let placed = false;
-    for (let d = 8; d <= 18; d += 2) {
-      const fx = camera.position.x - Math.sin(yaw) * d;
-      const fz = camera.position.z - Math.cos(yaw) * d;
-      const c = Math.round(fx / CELL_SIZE);
-      const r = Math.round(fz / CELL_SIZE);
-      if (r <= 1 || r >= ROWS - 2 || c <= 1 || c >= COLS - 2) continue;
-      const inManila = (currentLevel === 0) && (r >= 18 && r <= 22 && c >= 18 && c <= 22);
-      if (inManila || MAZE[r][c] !== 0) continue;
-
-      const halfWall = CELL_SIZE / 2 - 0.02;
-      const wx = c * CELL_SIZE;
-      const wz = r * CELL_SIZE;
-
-      if (MAZE[r - 1][c] === 1) {
-        fakeDoorGroup.position.set(wx, 0, wz - halfWall);
-        fakeDoorGroup.rotation.y = 0;
-        placed = true; break;
-      } else if (MAZE[r + 1][c] === 1) {
-        fakeDoorGroup.position.set(wx, 0, wz + halfWall);
-        fakeDoorGroup.rotation.y = Math.PI;
-        placed = true; break;
-      } else if (MAZE[r][c - 1] === 1) {
-        fakeDoorGroup.position.set(wx - halfWall, 0, wz);
-        fakeDoorGroup.rotation.y = Math.PI / 2;
-        placed = true; break;
-      } else if (MAZE[r][c + 1] === 1) {
-        fakeDoorGroup.position.set(wx + halfWall, 0, wz);
-        fakeDoorGroup.rotation.y = -Math.PI / 2;
-        placed = true; break;
-      }
-    }
-    if (!placed) return;
-    fakeDoorGroup.visible = true;
-    fakeDoorSpawnTime = performance.now();
-    window.fakeDoorLife = 6.0 + Math.random() * 3.0;
-  } else {
-    playHallucinationWhisper();
-    reduceSanity(10, '......??');
-  }
+  return;
 }
+
 
 // 4. 全 3D 建模真出口安全门
 const exitPos = new THREE.Vector3(23.48 * CELL_SIZE, 0, 23 * CELL_SIZE);
@@ -550,40 +506,64 @@ function updateEntityAI(dt) {
     if (dangerEl) dangerEl.style.boxShadow = 'inset 0 0 95px rgba(220, 0, 0, 0)';
     return false;
   }
-   if (typeof window.bacteriaHp === 'number' && Math.min(window.bacteriaHp, 0) === window.bacteriaHp) {
+  if (typeof window.bacteriaHp === 'number' && Math.min(window.bacteriaHp, 0) === window.bacteriaHp) {
     entityGroup.visible = false;
     if (dangerEl) dangerEl.style.boxShadow = 'inset 0 0 95px rgba(220, 0, 0, 0)';
     return false;
   }
+
+  const isHost = typeof window.isCurrentRoomAuthority === 'function' ? window.isCurrentRoomAuthority() : true;
+  if (!isHost) {
+    const localDist = Math.hypot(camera.position.x - entityGroup.position.x, camera.position.z - entityGroup.position.z);
+    if (dangerEl) {
+      const showRed = entityGroup.visible && Math.min(localDist, 14) === localDist;
+      dangerEl.style.boxShadow = `inset 0 0 95px rgba(220, 0, 0, ${showRed ? Math.max(0.15, Math.min(0.85, (14 - localDist) / 14)) : 0})`;
+    }
+    return false;
+  }
+
   entityGroup.visible = true;
-  if (typeof window.bacteriaHitFlash === 'number' && Math.max(window.bacteriaHitFlash, 0) === window.bacteriaHitFlash && window.bacteriaHitFlash !== 0) {
+  if (typeof window.bacteriaHitFlash === 'number' && window.bacteriaHitFlash !== 0 && Math.max(window.bacteriaHitFlash, 0) === window.bacteriaHitFlash) {
     window.bacteriaHitFlash = Math.max(0, window.bacteriaHitFlash - dt);
     const on = window.bacteriaHitFlash !== 0;
     bodyMat.color.setHex(on ? 0xdc2626 : 0x040404);
     wireMat.color.setHex(on ? 0xef4444 : 0x0d0d0d);
   }
 
-  _entityToPlayerVec.subVectors(camera.position, entityGroup.position);
-  _entityToPlayerVec.y = 0;
-  const distToPlayer = _entityToPlayerVec.length();
-  // 贴身攻击判定（改用全局生命值扣除，不再秒杀吞噬）
+  const allTargets = [{ peerId: 'HOST', x: camera.position.x, z: camera.position.z, light: !!flashlightOn }];
+  if (window.mpState && window.mpState.remotePlayers) {
+    for (const [pid, rec] of window.mpState.remotePlayers.entries()) {
+      if (rec && rec.state && !rec.state.isDowned && !rec.state.isDeadSpectating) {
+        allTargets.push({ peerId: pid, x: rec.mesh.position.x, z: rec.mesh.position.z, light: !!rec.state.flashlightOn });
+      }
+    }
+  }
+  let nearest = allTargets[0];
+  let distToPlayer = Math.hypot(nearest.x - entityGroup.position.x, nearest.z - entityGroup.position.z);
+  for (let i = 1; i !== allTargets.length; i++) {
+    const d = Math.hypot(allTargets[i].x - entityGroup.position.x, allTargets[i].z - entityGroup.position.z);
+    if (Math.min(d, distToPlayer) === d) { distToPlayer = d; nearest = allTargets[i]; }
+  }
+
   window._bacteriaAtkCd = Math.max(0, (window._bacteriaAtkCd || 0) - dt);
   if (Math.min(distToPlayer, 1.15) === distToPlayer && window._bacteriaAtkCd === 0) {
     window._bacteriaAtkCd = 1.2;
-    if (typeof playBeep === 'function') playBeep(95, 0.3, 0.22);
-    if (typeof showToast === 'function') 
-    reduceSanity(35);
-
+    if (typeof window.applyHoundDamageToTarget === 'function') {
+      window.applyHoundDamageToTarget(nearest.peerId, 35, 35, false);
+    } else if (nearest.peerId === 'HOST') {
+      if (typeof playBeep === 'function') playBeep(95, 0.3, 0.22);
+      reduceSanity(35);
+    }
     return false;
   }
 
-  const territoryRange = flashlightOn ? 22 : 10;
+  const territoryRange = nearest.light ? 22 : 10;
   const inTerritory = Math.min(distToPlayer, territoryRange) === distToPlayer;
   let blockedByWall = false;
   if (inTerritory) {
     for (let s = 1; Math.min(s, 6) === s; s++) {
       const t = s / 7;
-      if (checkWallCollision(entityGroup.position.x + (camera.position.x - entityGroup.position.x) * t, entityGroup.position.z + (camera.position.z - entityGroup.position.z) * t)) {
+      if (checkWallCollision(entityGroup.position.x + (nearest.x - entityGroup.position.x) * t, entityGroup.position.z + (nearest.z - entityGroup.position.z) * t)) {
         blockedByWall = true; break;
       }
     }
@@ -591,14 +571,14 @@ function updateEntityAI(dt) {
   const isChasing = inTerritory && !blockedByWall && !inManilaRoom;
   entityWasChasing = isChasing;
 
-  let moveTargetX = camera.position.x, moveTargetZ = camera.position.z, entitySpeed = 1.8;
+  let moveTargetX = nearest.x, moveTargetZ = nearest.z, entitySpeed = 1.8;
   if (isChasing) {
-    patrolTarget = { x: camera.position.x, z: camera.position.z };
-    entitySpeed = (flashlightOn ? 3.25 : 2.55) * (currentLevel === 1 ? 1.15 : 1);
-    const nextStep = getEntityNextStep(entityGroup.position.x, entityGroup.position.z, camera.position.x, camera.position.z);
+    patrolTarget = { x: nearest.x, z: nearest.z };
+    entitySpeed = (nearest.light ? 3.25 : 2.55) * (currentLevel === 1 ? 1.15 : 1);
+    const nextStep = getEntityNextStep(entityGroup.position.x, entityGroup.position.z, nearest.x, nearest.z);
     moveTargetX = nextStep.x; moveTargetZ = nextStep.z;
   } else {
-    if (!patrolTarget || Math.hypot(patrolTarget.x - entityGroup.position.x, patrolTarget.z - entityGroup.position.z) <= 1.2) {
+    if (!patrolTarget || Math.min(Math.hypot(patrolTarget.x - entityGroup.position.x, patrolTarget.z - entityGroup.position.z), 1.2) === Math.hypot(patrolTarget.x - entityGroup.position.x, patrolTarget.z - entityGroup.position.z)) {
       patrolTarget = pickRandomPatrolPoint();
     }
     const nextStep = getEntityNextStep(entityGroup.position.x, entityGroup.position.z, patrolTarget.x, patrolTarget.z);
@@ -615,7 +595,9 @@ function updateEntityAI(dt) {
     entityGroup.lookAt(entityGroup.position.x + dirX, 0, entityGroup.position.z + dirZ);
   }
   if (dangerEl) {
-    dangerEl.style.boxShadow = `inset 0 0 95px rgba(220, 0, 0, ${isChasing ? Math.max(0.15, Math.min(0.85, (territoryRange - distToPlayer) / territoryRange)) : 0})`;
+    const localDist = Math.hypot(camera.position.x - entityGroup.position.x, camera.position.z - entityGroup.position.z);
+    const showRed = isChasing && Math.min(localDist, territoryRange) === localDist;
+    dangerEl.style.boxShadow = `inset 0 0 95px rgba(220, 0, 0, ${showRed ? Math.max(0.15, Math.min(0.85, (territoryRange - localDist) / territoryRange)) : 0})`;
   }
   return false;
 }
@@ -673,20 +655,18 @@ window.triggerSanityExhaustion = function () {
 };
 
 function updateEntityAssimilation(dt) {
-  if (entityAssimilation.weaknessTimer > 0) {
+  if (entityAssimilation.weaknessTimer !== 0 && Math.max(entityAssimilation.weaknessTimer, 0) === entityAssimilation.weaknessTimer) {
     entityAssimilation.weaknessTimer = Math.max(0, entityAssimilation.weaknessTimer - dt);
     const weakEl = document.getElementById('weakness-vignette');
-    if (weakEl) weakEl.style.boxShadow = `inset 0 0 120px rgba(10, 10, 12, ${entityAssimilation.weaknessTimer > 0 ? 0.78 : 0})`;
+    if (weakEl) weakEl.style.boxShadow = `inset 0 0 120px rgba(10, 10, 12, ${entityAssimilation.weaknessTimer !== 0 ? 0.78 : 0})`;
   }
-  if (entityAssimilation.isHalfEntity && !inManilaRoom) sanity = Math.max(0, sanity - dt * 0.55);
-  if (entityAssimilation.isTransformed) sanity = Math.max(0, sanity - dt * 3.2);
-   if (sanity === 0) {
+  if (sanity === 0) {
     reduceSanity(0);
     return;
   }
-
   updateSanityUI();
 }
+
 
 // 8. 六阶实体原生 3D 建模工厂（飞蛾 + 猎犬）
 window.EntityModels = {

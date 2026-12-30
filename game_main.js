@@ -1059,32 +1059,51 @@ function animate(now) {
       if (distToExit < 1.35) { endGame(true); return; }
     }
   }
-
-  // === 全层级通用：准星射线精准检测桌上/地上可拾取的 3D 物资（支持 Level 0 & Level 1） ===
+  // === 全层级通用：射线 + 圆圈容错检测（物品旋转半径的一半都能交互） ===
   window.hoveredPickup = null;
-  const activePickups = worldPickups.filter(p => !p.picked && camera.position.distanceTo(p.mesh.position) < 3.0);
-  if (activePickups.length > 0) {
+  const activePickups = worldPickups.filter(p => !p.picked && Math.min(camera.position.distanceTo(p.mesh.position), 3.1) === camera.position.distanceTo(p.mesh.position));
+  if (activePickups.length !== 0) {
     interactRaycaster.setFromCamera(screenCenter, camera);
     const pickupMeshes = activePickups.map(p => p.mesh);
     const pHits = interactRaycaster.intersectObjects(pickupMeshes, true);
-    if (pHits.length > 0) {
+    if (pHits.length !== 0) {
       let hitObj = pHits[0].object;
       while (hitObj) {
         const found = activePickups.find(p => p.mesh === hitObj);
-        if (found) {
-          window.hoveredPickup = found;
-          break;
-        }
+        if (found) { window.hoveredPickup = found; break; }
         hitObj = hitObj.parent;
+      }
+    }
+    // 射线未直接点中时，启用圆圈容错：只要视线射线距离物品中心在【旋转半径的一半（约0.38m）】以内即判定命中
+    if (!window.hoveredPickup) {
+      const rayOrigin = interactRaycaster.ray.origin;
+      const rayDir = interactRaycaster.ray.direction;
+      let bestCircleScore = 999;
+      for (const p of activePickups) {
+        const halfSpinRadius = p.itemId === 'backpack' ? 0.52 : (p.itemId === 'crowbar' || p.itemId === 'serrated_blade' ? 0.45 : 0.36);
+        const toItemX = p.mesh.position.x - rayOrigin.x;
+        const toItemY = p.mesh.position.y - rayOrigin.y;
+        const toItemZ = p.mesh.position.z - rayOrigin.z;
+        const proj = toItemX * rayDir.x + toItemY * rayDir.y + toItemZ * rayDir.z;
+        if (Math.max(proj, 0.2) === proj && Math.min(proj, 3.1) === proj) {
+          const perpDistSq = (toItemX * toItemX + toItemY * toItemY + toItemZ * toItemZ) - proj * proj;
+          if (Math.min(perpDistSq, halfSpinRadius * halfSpinRadius) === perpDistSq && Math.min(perpDistSq, bestCircleScore) === perpDistSq) {
+            bestCircleScore = perpDistSq;
+            window.hoveredPickup = p;
+          }
+        }
       }
     }
   }
 
+  const l1Prompt = (typeof window.getLevel1InteractPrompt === 'function') ? window.getLevel1InteractPrompt() : '';
   const kbdStyle = 'display:inline-block;padding:1px 7px;margin-right:6px;background:#fff6d6;color:#14120c;border-radius:3px;font-weight:bold;box-shadow:0 2px 0 #9e9474;';
   if (interactPromptEl) {
     let nextHtml = '';
     if (window.hoveredPickup) {
       nextHtml = `<kbd style="${kbdStyle}">E</kbd>拾取 ${window.hoveredPickup.label}`;
+    } else if (l1Prompt) {
+      nextHtml = `<kbd style="${kbdStyle}">E</kbd>${l1Prompt}`;
     } else if (canReadMegDoc) {
       nextHtml = `<kbd style="${kbdStyle}">E</kbd>阅读档案`;
     } else if (window.activeManilaDoor) {
@@ -1104,6 +1123,7 @@ function animate(now) {
       interactPromptEl.dataset.lastHtml = '';
     }
   }
+
 
   // === 邻近区块保护 + 锥形视野裁剪双重判定（防止低头灭灯） ===
   if (window.mazeLightNodes && window.mazeLightNodes.length > 0 && panelInstanced.instanceColor) {
@@ -1194,7 +1214,24 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+// 联机后台标签页保活时钟：当页面切到后台导致 requestAnimationFrame 暂停时，维持联机同步与实体AI持续运行
+setInterval(() => {
+  if (!document.hidden || !isPlaying) return;
+  if (!window.mpState || window.mpState.mode === 'solo') return;
+  const bgDt = 0.1;
+  if (typeof window.updateMultiplayerTick === 'function') {
+    window.updateMultiplayerTick(bgDt);
+  }
+  if (typeof updateEntityAI === 'function') {
+    updateEntityAI(bgDt);
+  }
+  if (typeof window.updateLevel1EntitiesTick === 'function') {
+    window.updateLevel1EntitiesTick(bgDt, performance.now() * 0.001);
+  }
+}, 100);
+
 requestAnimationFrame(animate);
+
 /* ================= 浓雾大厅与多槽位存档列表逻辑 ================= */
 const LOBBY_SAVES_KEY = 'br3d_lobby_save_slots_v1';
 window.activeSaveSlotId = null;
@@ -1329,12 +1366,17 @@ window.returnToLobby = function () {
       for (const rec of window.mpState.remotePlayers.values()) { try { scene.remove(rec.mesh); } catch (e) {} }
       window.mpState.remotePlayers.clear();
     }
-    if (window.mpState.peer && !window.mpState.peer.destroyed) {
+     if (window.mpState.peer && !window.mpState.peer.destroyed) {
       try { window.mpState.peer.destroy(); } catch (e) {}
     }
+    if (window._hostRelayPeer && !window._hostRelayPeer.destroyed) {
+      try { window._hostRelayPeer.destroy(); } catch (e) {}
+    }
+    window._hostRelayPeer = null;
     window.mpState.peer = null;
     window.mpState.mode = 'solo';
     window.mpState.roomCode = '';
+
   }
 
   if (typeof window.playLobbyStaticSnow === 'function') {
