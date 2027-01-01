@@ -128,13 +128,17 @@ if (typeof interactPromptEl !== 'undefined' && interactPromptEl) {
 }
 
 window.addEventListener('keydown', e => {
-  // 核心防鬼畜锁：长按键盘触发系统自动连发时直接忽略，必须松开再按才触发下一次
   if (e.repeat) return;
-
   keys[e.code] = true;
+
+  if (e.code === 'KeyR' && typeof isPlaying !== 'undefined' && isPlaying) {
+    if (e.cancelable) e.preventDefault();
+    window.isHoldingAttack = true;
+    if (typeof window.triggerMeleeAttack === 'function') window.triggerMeleeAttack();
+    return;
+  }
   if (e.code === 'KeyV' && isPlaying) toggleEntityTransform();
   if (e.code === 'KeyF' && isPlaying) useActiveHandItem();
-  if (e.code === 'KeyR' && isPlaying && typeof window.triggerMeleeAttack === 'function') window.triggerMeleeAttack();
   if (e.code === 'KeyE') {
     triggerInteraction();
     return;
@@ -145,11 +149,11 @@ window.addEventListener('keydown', e => {
   if (e.code === 'Digit4') selectAllBarSlot('pocket', 1);
   if (e.code === 'Digit5') selectAllBarSlot('pocket', 2);
   if (e.code === 'Digit6') selectAllBarSlot('pocket', 3);
-   if (e.code === 'KeyB' && isPlaying) toggleInventory();
+  if (e.code === 'KeyB' && isPlaying) toggleInventory();
   if (e.code === 'KeyG' && isPlaying && typeof window.dropCurrentOrSelectedItem === 'function') {
     window.dropCurrentOrSelectedItem();
   }
-    if (e.code === 'Space' && isPlaying && typeof window.triggerPlayerJump === 'function') {
+  if (e.code === 'Space' && isPlaying && typeof window.triggerPlayerJump === 'function') {
     window.triggerPlayerJump();
   }
   if (e.code === 'KeyC' && isPlaying && typeof window.triggerPlayerCrouchOrSlide === 'function') {
@@ -157,8 +161,10 @@ window.addEventListener('keydown', e => {
   }
 });
 
-
-window.addEventListener('keyup', e => { keys[e.code] = false; });
+window.addEventListener('keyup', e => {
+  keys[e.code] = false;
+  if (e.code === 'KeyR') window.isHoldingAttack = false;
+});
 
 document.addEventListener('mousemove', e => {
   if (!isPlaying || document.pointerLockElement !== renderer.domElement) return;
@@ -166,16 +172,23 @@ document.addEventListener('mousemove', e => {
   pitch = Math.max(-1.3, Math.min(1.3, pitch - e.movementY * 0.0022));
 });
 
-renderer.domElement.addEventListener('click', () => {
-  if (!isPlaying) return;
+renderer.domElement.addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !isPlaying) return;
   if (document.pointerLockElement !== renderer.domElement) {
     if (renderer.domElement.requestPointerLock) {
-      try { renderer.domElement.requestPointerLock(); } catch (e) {}
+      try { renderer.domElement.requestPointerLock(); } catch (err) {}
     }
-  } else if (typeof window.triggerMeleeAttack === 'function') {
-    window.triggerMeleeAttack();
+  } else {
+    window.isHoldingAttack = true;
+    if (typeof window.triggerMeleeAttack === 'function') window.triggerMeleeAttack();
   }
 });
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 0) window.isHoldingAttack = false;
+});
+window.addEventListener('blur', () => { window.isHoldingAttack = false; });
+
+
 
 
 // === 移动端虚拟摇杆 + 右半屏滑屏转视角 + 点击切换冲刺 ===
@@ -409,8 +422,15 @@ btnSprint.addEventListener('mousedown', handleSprintBtn);
   };
 
   const btnAtk = makeActBtn('btn-mobile-attack', '攻击', '#f87171', 'rgba(155, 32, 32, 0.82)', () => {
+    window.isHoldingAttack = true;
     if (typeof window.triggerMeleeAttack === 'function') window.triggerMeleeAttack();
   });
+  const stopHoldAtk = () => { window.isHoldingAttack = false; };
+  btnAtk.addEventListener('touchend', stopHoldAtk);
+  btnAtk.addEventListener('touchcancel', stopHoldAtk);
+  btnAtk.addEventListener('mouseup', stopHoldAtk);
+  btnAtk.addEventListener('mouseleave', stopHoldAtk);
+
   const btnJump = makeActBtn('btn-mobile-jump', '跳跃', '#60a5fa', 'rgba(30, 64, 120, 0.78)', () => {
     if (typeof window.triggerPlayerJump === 'function') window.triggerPlayerJump();
   });

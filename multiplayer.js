@@ -601,12 +601,50 @@
     const visor = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.10, 0.04), visorMat);
     visor.position.set(0, 1.68, -0.15);
 
-    const legL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.74, 0.18), limbMat);
-    legL.position.set(-0.13, 0.37, 0);
-    const legR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.74, 0.18), limbMat);
-    legR.position.set(0.13, 0.37, 0);
+      const upperBody = new THREE.Group();
+    torso.position.y = 0.38;
+    head.position.y = 0.92;
+    visor.position.set(0, 0.94, -0.15);
 
-    humanGroup.add(torso, head, visor, legL, legR);
+    const armR = new THREE.Group();
+    armR.position.set(0.30, 0.64, 0);
+    const armRMesh = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), suitMat);
+    armRMesh.position.set(0, -0.22, -0.06);
+    armRMesh.rotation.x = 0.45;
+    const heldMount = new THREE.Group();
+    heldMount.position.set(0, -0.42, -0.24);
+    armR.add(armRMesh, heldMount);
+
+    const armL = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.56, 0.14), suitMat);
+    armL.position.set(-0.30, 0.42, -0.04);
+    armL.rotation.x = 0.25;
+
+    upperBody.position.y = 0.74;
+    upperBody.add(torso, head, visor, armR, armL);
+
+    const thighL = new THREE.Group();
+    thighL.position.set(-0.13, 0.74, 0);
+    const thighLMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.38, 0.18), limbMat);
+    thighLMesh.position.y = -0.19;
+    const shinL = new THREE.Group();
+    shinL.position.set(0, -0.38, 0);
+    const shinLMesh = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.36, 0.16), limbMat);
+    shinLMesh.position.y = -0.18;
+    shinL.add(shinLMesh);
+    thighL.add(thighLMesh, shinL);
+
+    const thighR = new THREE.Group();
+    thighR.position.set(0.13, 0.74, 0);
+    const thighRMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.38, 0.18), limbMat);
+    thighRMesh.position.y = -0.19;
+    const shinR = new THREE.Group();
+    shinR.position.set(0, -0.38, 0);
+    const shinRMesh = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.36, 0.16), limbMat);
+    shinRMesh.position.y = -0.18;
+    shinR.add(shinRMesh);
+    thighR.add(thighRMesh, shinR);
+
+    humanGroup.add(upperBody, thighL, thighR);
 
     const bacteriaGroup = new THREE.Group();
     const bMat = new THREE.MeshBasicMaterial({ color: 0x050505 });
@@ -630,19 +668,30 @@
     root.add(humanGroup, bacteriaGroup, spotLight, spotLight.target, nameSprite);
     scene.add(root);
 
-    const record = {
+     const record = {
       peerId,
       mesh: root,
       humanGroup,
       bacteriaGroup,
+      upperBody,
+      armR,
+      heldMount,
+      renderedHeldId: '',
+      thighL, shinL,
+      thighR, shinR,
       spotLight,
       nameSprite,
       renderedName: initialName,
       state: {
         username: initialName,
-        x: 0, z: 0, yaw: 0,
+        x: 0, y: 0, z: 0, yaw: 0,
         flashlightOn: false,
         isTransformed: false,
+        isCrouching: false,
+        isSliding: false,
+        heldItemId: '',
+        isAttacking: false,
+        attackStep: 1,
         isDowned: false,
         downedTimer: 60
       }
@@ -650,6 +699,7 @@
     window.mpState.remotePlayers.set(peerId, record);
     return record;
   }
+
 
   function removeRemotePlayerAvatar(peerId) {
     const rec = window.mpState.remotePlayers.get(peerId);
@@ -803,11 +853,31 @@
     setTimeout(claimHostSignal, 600);
   };
 
-  window.addEventListener('beforeunload', () => {
+  const notifyPeerLeavingNow = () => {
     if (window.mpState && window.mpState.mode !== 'solo' && window.mpState.peer) {
       broadcastToClients({ type: 'PEER_LEAVING', peerId: window.mpState.peer.id });
     }
-  });
+  };
+  window.addEventListener('pagehide', notifyPeerLeavingNow);
+  window.addEventListener('beforeunload', notifyPeerLeavingNow);
+
+  // 定时清理强制刷新/断网留下的幽灵残影（超过 3.5 秒未收到同步包立刻移除模型，猎犬绝不攻击残影）
+  setInterval(() => {
+    if (!window.mpState || window.mpState.mode === 'solo') return;
+    const nowMs = performance.now();
+    for (const [pid, rec] of window.mpState.remotePlayers.entries()) {
+      if (rec.lastSyncAt && Math.max(nowMs - rec.lastSyncAt, 3500) === nowMs - rec.lastSyncAt) {
+        const c = window.mpState.connections.get(pid);
+        if (c) { try { c.close(); } catch (e) {} }
+        window.mpState.connections.delete(pid);
+        removeRemotePlayerAvatar(pid);
+        if (typeof window.electNewRoomHostIfNeeded === 'function') {
+          window.electNewRoomHostIfNeeded(pid);
+        }
+      }
+    }
+  }, 1000);
+
 
 
 window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
@@ -996,19 +1066,34 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     }
 
     if (msg.type === 'PLAYER_SYNC') {
+      const incomingName = msg.state?.username || '探索者';
+      // 1. 若同账号玩家强制刷新网页后以新 peerId 重连，立刻销毁旧 peerId 残影，防止出现分身被猎犬攻击
+      if (incomingName && !incomingName.startsWith('游客_')) {
+        for (const [oldPid, oldRec] of window.mpState.remotePlayers.entries()) {
+          if (oldPid !== senderId && oldRec.state && oldRec.state.username === incomingName) {
+            const oldConn = window.mpState.connections.get(oldPid);
+            if (oldConn) { try { oldConn.close(); } catch (e) {} }
+            window.mpState.connections.delete(oldPid);
+            removeRemotePlayerAvatar(oldPid);
+          }
+        }
+      }
+
       let rec = window.mpState.remotePlayers.get(senderId);
-      if (!rec) rec = createRemotePlayerAvatar(senderId, msg.state?.username || '探索者');
+      if (!rec) rec = createRemotePlayerAvatar(senderId, incomingName);
+      rec.lastSyncAt = performance.now();
       Object.assign(rec.state, msg.state);
 
-      if (msg.state?.username && rec.renderedName !== msg.state.username) {
-        rec.renderedName = msg.state.username;
+      if (incomingName && rec.renderedName !== incomingName) {
+        rec.renderedName = incomingName;
         rec.mesh.remove(rec.nameSprite);
-        rec.nameSprite = createNameTagSprite(msg.state.username);
+        rec.nameSprite = createNameTagSprite(incomingName);
         rec.mesh.add(rec.nameSprite);
       }
       checkAllTeamWiped();
       return;
     }
+
 
       if (isRoomAuthority && typeof entityGroup !== 'undefined') {
         broadcastToClients({
@@ -1048,10 +1133,15 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
       return;
     }
     
-       if (msg.type === 'L1_ENTITIES_SYNC' && typeof window.applyL1EntitiesSync === 'function') {
+      if (msg.type === 'SPAWN_HOUND' && typeof window.handleNetworkSpawnHound === 'function') {
+      window.handleNetworkSpawnHound(msg);
+      return;
+    }
+    if (msg.type === 'L1_ENTITIES_SYNC' && typeof window.applyL1EntitiesSync === 'function') {
       window.applyL1EntitiesSync(msg.list);
       return;
     }
+
     if (msg.type === 'ENTITY_HIT' && typeof window.handleNetworkEntityHit === 'function') {
       window.handleNetworkEntityHit(msg);
       return;
@@ -1140,14 +1230,23 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
 
     syncAccum += dt;
     if (syncAccum >= 0.05) {
-      syncAccum = 0;
+      const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
+      const curHeld = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
+      const phys = window.playerMovePhys || {};
+
       const myState = {
         username: window.accountState.username || defaultGuestName,
         x: camera.position.x,
+        y: Math.max(0, phys.verticalOffset || 0),
         z: camera.position.z,
         yaw: typeof yaw !== 'undefined' ? yaw : 0,
         flashlightOn: typeof flashlightOn !== 'undefined' ? flashlightOn : false,
         isTransformed: typeof window.entityAssimilation !== 'undefined' ? window.entityAssimilation.isTransformed : false,
+        isCrouching: !!phys.isCrouching,
+        isSliding: !!phys.isSliding,
+        heldItemId: curHeld ? curHeld.id : '',
+        isAttacking: !!(window.fpMeleeAnim && window.fpMeleeAnim.active && window.fpMeleeAnim.comboStep !== 3),
+        attackStep: (window.fpMeleeAnim && window.fpMeleeAnim.comboStep) || 1,
         isDowned: window.mpState.isDowned,
         downedTimer: window.mpState.downedTimer
       };
@@ -1170,26 +1269,103 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
     window.hoveredDownedTeammate = null;
     for (const rec of window.mpState.remotePlayers.values()) {
       const s = rec.state;
-      rec.mesh.position.x += (s.x - rec.mesh.position.x) * 0.35;
-      rec.mesh.position.z += (s.z - rec.mesh.position.z) * 0.35;
+      const prevX = rec.mesh.position.x;
+      const prevZ = rec.mesh.position.z;
+      rec.mesh.position.x += (s.x - prevX) * 0.35;
+      rec.mesh.position.z += (s.z - prevZ) * 0.35;
       rec.mesh.rotation.y = s.yaw;
+
+      const moveDist = Math.hypot(rec.mesh.position.x - prevX, rec.mesh.position.z - prevZ);
+      const isWalk = Math.max(moveDist, 0.006) === moveDist;
 
       rec.humanGroup.visible = !s.isTransformed;
       rec.bacteriaGroup.visible = !!s.isTransformed;
       rec.spotLight.intensity = s.flashlightOn ? 4.2 : 0;
 
+      const wantItem = s.heldItemId || '';
+      if (rec.renderedHeldId !== wantItem && rec.heldMount) {
+        rec.renderedHeldId = wantItem;
+        while (rec.heldMount.children.length !== 0) rec.heldMount.remove(rec.heldMount.children[0]);
+        if (wantItem) {
+          let itemMesh = null;
+          if (wantItem === 'flashlight') {
+            itemMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.028, 0.025, 0.22, 10),
+              new THREE.MeshStandardMaterial({ color: 0x22262c, metalness: 0.8 })
+            );
+            itemMesh.rotation.x = Math.PI / 2;
+          } else if (window.PropModels && typeof window.PropModels.createDropItemModel === 'function') {
+            itemMesh = window.PropModels.createDropItemModel(wantItem);
+            if (wantItem === 'serrated_blade' || wantItem === 'crowbar') {
+              itemMesh.rotation.set(0, Math.PI / 2, Math.PI / 2 - 0.2);
+              itemMesh.position.set(0, 0.24, -0.06);
+            }
+          }
+          if (itemMesh) rec.heldMount.add(itemMesh);
+        }
+      }
+
+      if (rec.armR) {
+        if (s.isAttacking) {
+          const swingWave = Math.sin(performance.now() * 0.024);
+          rec.armR.rotation.x = s.attackStep === 2 ? (-0.4 + swingWave * 0.9) : (0.5 + swingWave * 1.15);
+          rec.armR.rotation.z = s.attackStep === 2 ? (swingWave * 0.85) : 0;
+        } else {
+          rec.armR.rotation.x += (0 - rec.armR.rotation.x) * 0.25;
+          rec.armR.rotation.z += (0 - rec.armR.rotation.z) * 0.25;
+        }
+      }
+
       if (s.isDowned) {
         rec.mesh.position.y = 0.25;
         rec.mesh.rotation.z = Math.PI / 2;
         const dist = Math.hypot(camera.position.x - rec.mesh.position.x, camera.position.z - rec.mesh.position.z);
-        if (!window.mpState.isDowned && dist < 2.6) {
+        if (!window.mpState.isDowned && Math.min(dist, 2.6) === dist) {
           window.hoveredDownedTeammate = rec;
         }
       } else {
-        rec.mesh.position.y = 0;
+        rec.mesh.position.y += ((s.y || 0) - rec.mesh.position.y) * 0.45;
         rec.mesh.rotation.z = 0;
+
+        if (s.isSliding) {
+          rec.upperBody.position.y = 0.48;
+          rec.upperBody.rotation.x = -0.35;
+          rec.thighL.position.y = 0.48;
+          rec.thighL.rotation.x = 1.35;
+          rec.shinL.rotation.x = -0.2;
+          rec.thighR.position.y = 0.48;
+          rec.thighR.rotation.x = -0.85;
+          rec.shinR.rotation.x = -1.2;
+          rec.nameSprite.position.y = 1.45;
+        } else if (s.isCrouching) {
+          const stride = isWalk ? Math.sin(performance.now() * 0.014) * 0.42 : 0;
+          rec.upperBody.position.y = 0.48;
+          rec.upperBody.rotation.x = -0.14;
+          // 左腿屈膝 + 左右交替摆腿
+          rec.thighL.position.set(-0.13, 0.48, 0);
+          rec.thighL.rotation.x = -0.62 + stride;
+          rec.shinL.rotation.x = 1.15 - Math.max(0, stride) * 0.45;
+          // 右腿屈膝 + 反向左右交替摆腿
+          rec.thighR.position.set(0.13, 0.48, 0);
+          rec.thighR.rotation.x = -0.62 - stride;
+          rec.shinR.rotation.x = 1.15 - Math.max(0, -stride) * 0.45;
+          rec.nameSprite.position.y = 1.78;
+        } else {
+
+          const legSwing = isWalk ? Math.sin(performance.now() * 0.016) * 0.55 : 0;
+          rec.upperBody.position.y = 0.74;
+          rec.upperBody.rotation.x = 0;
+          rec.thighL.position.set(-0.13, 0.74, 0);
+          rec.thighL.rotation.x = legSwing;
+          rec.shinL.rotation.x = legSwing !== 0 && Math.max(legSwing, 0) === legSwing ? -legSwing * 0.35 : 0;
+          rec.thighR.position.set(0.13, 0.74, 0);
+          rec.thighR.rotation.x = -legSwing;
+          rec.shinR.rotation.x = legSwing !== 0 && Math.min(legSwing, 0) === legSwing ? legSwing * 0.35 : 0;
+          rec.nameSprite.position.y = 2.15;
+        }
       }
     }
+
   };
 
   function isInStartLobby() {

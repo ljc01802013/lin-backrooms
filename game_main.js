@@ -837,19 +837,24 @@ function animate(now) {
         updateSanityUI();
       }
 
-      const isRunning = speed > 4.0 && stamina > 3;
-      const targetFreq = isRunning ? 16 : 8;
-      const targetAmp = isRunning ? 0.15 : 0.045;
-      const targetRoll = isRunning ? 0.032 : 0;
+      const isGrounded = phys.verticalOffset <= 0.05;
+      if (isGrounded) {
+        const isRunning = speed > 4.0 && stamina > 3;
+        const targetFreq = isRunning ? 16 : 8;
+        const targetAmp = isRunning ? 0.15 : 0.045;
+        const targetRoll = isRunning ? 0.032 : 0;
 
-      const prevPhase = camera.userData.bobPhase || 0;
-      camera.userData.bobPhase = prevPhase + dt * targetFreq;
-      if (Math.floor(camera.userData.bobPhase / Math.PI) > Math.floor(prevPhase / Math.PI)) {
-        playFootstepSound(isRunning);
+        const prevPhase = camera.userData.bobPhase || 0;
+        camera.userData.bobPhase = prevPhase + dt * targetFreq;
+        if (Math.floor(camera.userData.bobPhase / Math.PI) > Math.floor(prevPhase / Math.PI)) {
+          playFootstepSound(isRunning);
+        }
+        camera.userData.bobAmp = (camera.userData.bobAmp ?? 0.045) + (targetAmp - (camera.userData.bobAmp ?? 0.045)) * 0.15;
+        camera.userData.bobRoll = (camera.userData.bobRoll ?? 0) + (targetRoll - (camera.userData.bobRoll ?? 0)) * 0.15;
+      } else {
+        camera.userData.bobRoll = (camera.userData.bobRoll ?? 0) * 0.8;
       }
-      camera.userData.bobAmp = (camera.userData.bobAmp ?? 0.045) + (targetAmp - (camera.userData.bobAmp ?? 0.045)) * 0.15;
-      camera.userData.bobRoll = (camera.userData.bobRoll ?? 0) + (targetRoll - (camera.userData.bobRoll ?? 0)) * 0.15;
-    } else {
+ } else {
       phys.lastMoveSpeed = 0;
       camera.userData.bobAmp = 0.045;
       camera.userData.bobRoll = 0;

@@ -118,52 +118,158 @@ window.triggerDrinkBottleAnim = function (handIdx) {
   window.fpDrinkAnim.side = handIdx === 0 ? -1 : 1;
 };
 
-
-// 双手重武器辅助左手模型（45度斜角贴合武器握柄）
+// 双手重武器辅助左手模型（已固化自定义黄金坐标）
 const fpSecondHandGroup = new THREE.Group();
-const fpSecArm = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.078, 0.28), fistSkinMat);
-fpSecArm.position.set(0, 0, 0.14);
-const fpSecGlove = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.084, 0.10), fistGloveMat);
-fpSecGlove.position.set(0, 0.005, -0.03);
+const fpSecArm = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.30, 0.068), fistSkinMat);
+fpSecArm.position.set(0, -0.15, 0);
+const fpSecGlove = new THREE.Mesh(new THREE.BoxGeometry(0.080, 0.090, 0.080), fistGloveMat);
+fpSecGlove.position.set(0, 0.01, 0);
 fpSecondHandGroup.add(fpSecArm, fpSecGlove);
-fpSecondHandGroup.position.set(-0.15, -0.06, -0.04);
-fpSecondHandGroup.rotation.set(0.18, 0.785, -0.45);
+fpSecondHandGroup.position.set(-0.045, -0.04, 0.01);
+fpSecondHandGroup.rotation.order = 'XYZ';
+fpSecondHandGroup.rotation.set(-0.18, -0.01, -0.24);
 fpSecondHandGroup.visible = false;
 fpMeleePivot.add(fpSecondHandGroup);
 
-window.fpMeleeAnim = { active: false, progress: 0, isWeapon: false, isTwoHanded: false, handSide: 1, comboStep: 1, lastHitTime: 0 };
+// === 3D 生物命中血雾粒子系统 ===
+const bloodMistParticles = [];
+const _bloodMistGeo = new THREE.SphereGeometry(0.055, 6, 6);
+
+window.spawnBloodMistEffect = function (worldPos, count = 22) {
+  if (typeof scene === 'undefined' || !worldPos) return;
+  for (let i = 0; i !== count; i++) {
+    const isDarkClot = i % 3 === 0;
+    const mat = new THREE.MeshBasicMaterial({
+      color: isDarkClot ? 0x4a0404 : 0x990f0f,
+      transparent: true,
+      opacity: isDarkClot ? 0.92 : 0.72,
+      depthWrite: false
+    });
+    const m = new THREE.Mesh(_bloodMistGeo, mat);
+    const scale = isDarkClot ? (0.55 + Math.random() * 0.75) : (1.35 + Math.random() * 1.65);
+    m.scale.set(scale, scale, scale);
+    m.position.set(
+      worldPos.x + (Math.random() - 0.5) * 0.28,
+      worldPos.y + (Math.random() - 0.5) * 0.28,
+      worldPos.z + (Math.random() - 0.5) * 0.28
+    );
+    scene.add(m);
+    const spd = isDarkClot ? (1.8 + Math.random() * 2.4) : (0.55 + Math.random() * 1.15);
+    const ang = Math.random() * Math.PI * 2;
+    bloodMistParticles.push({
+      mesh: m,
+      vx: Math.cos(ang) * spd,
+      vy: (Math.random() * 1.8) + (isDarkClot ? 0.8 : 0.25),
+      vz: Math.sin(ang) * spd,
+      gravity: isDarkClot ? 6.8 : 0.9,
+      expandRate: isDarkClot ? 0.98 : 1.035,
+      life: 1.0,
+      decay: isDarkClot ? 0.032 : 0.022
+    });
+  }
+};
+
+function updateBloodMistParticles() {
+  for (let i = bloodMistParticles.length - 1; i !== -1; i--) {
+    const p = bloodMistParticles[i];
+    p.life -= p.decay;
+    if (Math.min(p.life, 0) === p.life) {
+      scene.remove(p.mesh);
+      p.mesh.material.dispose();
+      bloodMistParticles.splice(i, 1);
+      continue;
+    }
+    p.vy -= p.gravity * 0.016;
+    p.mesh.position.x += p.vx * 0.016;
+    p.mesh.position.y += p.vy * 0.016;
+    p.mesh.position.z += p.vz * 0.016;
+    p.vx *= 0.94;
+    p.vz *= 0.94;
+    p.mesh.scale.multiplyScalar(p.expandRate);
+    p.mesh.material.opacity = Math.max(0, p.life * 0.78);
+  }
+}
+
+window.fpMeleeAnim = {
+  active: false,
+  progress: 0,
+  isWeapon: false,
+  isTwoHanded: false,
+  handSide: 1,
+  comboStep: 1,
+  hasImpacted: false,
+  impactHoldTimer: 0,
+  dmgPending: 10,
+  camKickPitch: 0,
+  curPose: { ox: 0, oy: 0, oz: 0, rx: 0, ry: 0, rz: 0 },
+  sheatheStart: { ox: 0, oy: 0, oz: 0, rx: 0, ry: 0, rz: 0 }
+};
 
 window.triggerMeleeAttack = function () {
   if (typeof isPlaying !== 'undefined' && !isPlaying) return;
   if (typeof isReadingDoc !== 'undefined' && isReadingDoc) return;
   if (typeof isInventoryOpen !== 'undefined' && isInventoryOpen) return;
   if (window.mpState && window.mpState.isDowned) return;
-  if (window.fpMeleeAnim.active) return;
 
   const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
   const item = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
   const isTwoHanded = !!(item && (item.id === 'crowbar' || item.id === 'serrated_blade'));
 
-  const nowMs = performance.now();
-  const isComboWindow = (nowMs - (window.fpMeleeAnim.lastHitTime || 0)) === Math.min(nowMs - (window.fpMeleeAnim.lastHitTime || 0), 1150);
-  window.fpMeleeAnim.comboStep = (isTwoHanded && isComboWindow && window.fpMeleeAnim.comboStep === 1) ? 2 : 1;
-  window.fpMeleeAnim.lastHitTime = nowMs;
+  const fromStep1Chain = isTwoHanded && window.fpMeleeAnim.active && window.fpMeleeAnim.comboStep === 1 && Math.max(window.fpMeleeAnim.progress, 0.52) === window.fpMeleeAnim.progress;
+  const fromEarlySheathe = isTwoHanded && window.fpMeleeAnim.active && window.fpMeleeAnim.comboStep === 3 && Math.min(window.fpMeleeAnim.progress, 0.45) === window.fpMeleeAnim.progress;
+  const canChainSecond = fromStep1Chain || fromEarlySheathe;
 
+  if (window.fpMeleeAnim.active && !canChainSecond && window.fpMeleeAnim.comboStep !== 3) return;
+
+  window.fpMeleeAnim.comboStep = canChainSecond ? 2 : 1;
   window.fpMeleeAnim.active = true;
   window.fpMeleeAnim.progress = 0;
   window.fpMeleeAnim.isWeapon = isTwoHanded;
   window.fpMeleeAnim.isTwoHanded = isTwoHanded;
   window.fpMeleeAnim.handSide = isTwoHanded ? 1 : (hIdx === 0 ? -1 : 1);
+  window.fpMeleeAnim.hasImpacted = false;
+  window.fpMeleeAnim.impactHoldTimer = 0;
+  window.fpMeleeAnim.dmgPending = !item ? 10 : (item.id === 'serrated_blade' ? 35 : (item.id === 'crowbar' ? 18 : 8));
 
-  if (typeof playBeep === 'function') playBeep(isTwoHanded ? (window.fpMeleeAnim.comboStep === 2 ? 175 : 145) : 120, 0.09, 0.14);
-
-  const dmg = !item ? 10 : (item.id === 'serrated_blade' ? 35 : (item.id === 'crowbar' ? 18 : 8));
-  if (typeof window.performMeleeHitCheck === 'function') {
-    window.performMeleeHitCheck(dmg, isTwoHanded);
+  if (typeof playBeep === 'function') {
+    playBeep(isTwoHanded ? (window.fpMeleeAnim.comboStep === 2 ? 125 : 95) : 115, 0.10, 0.16);
   }
 };
 
+const _bladeTipLocal = new THREE.Vector3();
+const _bladeTipWorld = new THREE.Vector3();
+
+function checkWeaponPhysicalCollision(dmg, isWeapon) {
+  if (typeof camera === 'undefined' || typeof fpMeleePivot === 'undefined') return null;
+  camera.updateMatrixWorld(true);
+  fpMeleePivot.updateMatrixWorld(true);
+
+  const sampleYs = isWeapon ? [0.26, 0.48] : [0.12];
+  for (const sy of sampleYs) {
+    _bladeTipLocal.set(-0.02, sy, -0.10);
+    _bladeTipWorld.copy(_bladeTipLocal);
+    fpMeleePivot.localToWorld(_bladeTipWorld);
+
+      if (typeof window.checkBladeHitEntityAtPoint === 'function') {
+      const hitCreaturePos = window.checkBladeHitEntityAtPoint(_bladeTipWorld, dmg, isWeapon);
+      if (hitCreaturePos) {
+        return { type: 'creature', point: new THREE.Vector3(hitCreaturePos.x, hitCreaturePos.y, hitCreaturePos.z) };
+      }
+    }
+
+    if (typeof checkWallCollision === 'function') {
+      const hitWall = checkWallCollision(_bladeTipWorld.x, _bladeTipWorld.z);
+      if (hitWall) {
+        return { type: 'wall', point: _bladeTipWorld.clone() };
+      }
+    }
+  }
+  return null;
+}
+
+
 function updateFlashlightPhysics(time, isMoving = false) {
+
   let flHandSide = 0;
   const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
   const activeItem = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
@@ -232,81 +338,234 @@ function updateFlashlightPhysics(time, isMoving = false) {
     if (curHeldId && window.PropModels) {
       fpWeaponMesh = window.PropModels.createDropItemModel(curHeldId);
       if (curHeldId === 'serrated_blade') {
-        // 刀身竖刃立起（roll = PI/2 使宽面竖直、刀背朝上），微微前倾指向左前方
-        fpWeaponMesh.rotation.order = 'YXZ';
-        fpWeaponMesh.rotation.set(0.32, Math.PI / 2 + 0.18, Math.PI / 2);
-        fpWeaponMesh.position.set(-0.02, 0.05, -0.16);
+        fpWeaponMesh.rotation.order = 'XYZ';
+        fpWeaponMesh.rotation.set(-0.20, -0.17, 1.66);
+        fpWeaponMesh.position.set(-0.01, 0.23, -0.05);
       } else if (curHeldId === 'crowbar') {
-        // 撬棍同样沿前向斜举，弯钩朝前上方
-        fpWeaponMesh.rotation.order = 'YXZ';
-        fpWeaponMesh.rotation.set(0.35, Math.PI / 2 + 0.16, 0.25);
-        fpWeaponMesh.position.set(-0.02, 0.06, -0.15);
+        // 撬棍独立校准：直杆沿双手中心轴线竖举，弯钩朝左前方
+        fpWeaponMesh.rotation.order = 'XYZ';
+        fpWeaponMesh.rotation.set(-0.22, 1.38, 1.68);
+        fpWeaponMesh.position.set(-0.01, 0.21, -0.04);
       } else {
         fpWeaponMesh.rotation.set(0.15, 0.4, 0.1);
         fpWeaponMesh.position.set(0, 0.08, -0.06);
       }
       fpMeleePivot.add(fpWeaponMesh);
     }
+
   }
 
-  // 右手位于地板线左右高度，左手 45 度角斜贴在握柄中下部
   fpFistGroup.visible = true;
-  fpFistGroup.position.set(0, 0, 0);
-  fpFistGroup.rotation.set(0, 0, 0);
+  if (isTwoHanded) {
+    fpFistGroup.position.set(0.15, -0.04, -0.01);
+    fpFistGroup.rotation.order = 'XYZ';
+    fpFistGroup.rotation.set(0.68, 0.39, 0);
+    fpSecondHandGroup.position.set(-0.045, -0.04, 0.01);
+    fpSecondHandGroup.rotation.order = 'XYZ';
+    fpSecondHandGroup.rotation.set(-0.18, -0.01, -0.24);
+  } else {
+    fpFistGroup.position.set(0, 0, 0);
+    fpFistGroup.rotation.set(0, 0, 0);
+  }
   fpSecondHandGroup.visible = isTwoHanded;
   if (fpWeaponMesh) fpWeaponMesh.visible = !!curHeldId;
 
-  let baseX = (isTwoHanded ? 0.21 : side * 0.28) + swayX * 0.35;
-  let baseY = (isTwoHanded ? -0.22 : -0.26) + swayY * 0.35;
-  let baseZ = isTwoHanded ? -0.38 : -0.38;
+  let baseX = (isTwoHanded ? 0.45 : side * 0.28) + swayX * 0.35;
+  let baseY = (isTwoHanded ? -0.18 : -0.26) + swayY * 0.35;
+  let baseZ = isTwoHanded ? -0.56 : -0.38;
   let rotX = isTwoHanded ? 0.14 : 0.08;
   let rotY = isTwoHanded ? 0.12 : side * -0.12;
   let rotZ = isTwoHanded ? -0.18 : 0;
 
+  updateBloodMistParticles();
+
   if (window.fpMeleeAnim.active) {
-    window.fpMeleeAnim.progress += 0.072;
-    const p = Math.min(1, window.fpMeleeAnim.progress);
-    const swing = Math.sin(p * Math.PI);
-    if (isTwoHanded) {
-      if (window.fpMeleeAnim.comboStep === 1) {
-        // 第 1 段攻击：向右上方蓄力后，向左下方 45 度猛烈斜劈
-        const windup = Math.min(p, 0.24) === p;
-        if (windup) {
-          const w = p / 0.24;
-          baseX += w * 0.08;
-          baseY += w * 0.11;
-          rotX += w * 0.32;
-          rotZ -= w * 0.28;
-        } else {
-          const s = Math.sin(((p - 0.24) / 0.76) * Math.PI);
-          baseX -= s * 0.36;
-          baseY -= s * 0.18;
-          baseZ -= s * 0.22;
-          rotX -= s * 0.85;
-          rotY += s * 0.52;
-          rotZ += s * 0.68;
-        }
-      } else {
-        // 第 2 段连击：刀身放平，从左向右水平横劈
-        const s = Math.sin(p * Math.PI);
-        baseX -= (0.28 - s * 0.42);
-        baseY -= 0.05;
-        baseZ -= s * 0.24;
-        rotX -= s * 0.38;
-        rotY += (0.48 - s * 1.15);
-        rotZ += 1.25;
+    const step = window.fpMeleeAnim.comboStep;
+    const pose = window.fpMeleeAnim.curPose;
+
+    if (window.fpMeleeAnim.hasImpacted) {
+      window.fpMeleeAnim.impactHoldTimer += 1;
+      window.fpMeleeAnim.camKickPitch *= 0.78;
+      if (Math.max(window.fpMeleeAnim.impactHoldTimer, 7) === window.fpMeleeAnim.impactHoldTimer) {
+        window.fpMeleeAnim.hasImpacted = false;
+        window.fpMeleeAnim.sheatheStart = { ...pose };
+        window.fpMeleeAnim.comboStep = 3;
+        window.fpMeleeAnim.progress = 0;
       }
     } else {
-      // 单手拳头或杂物挥砸
-      baseX -= side * swing * 0.16;
-      baseY += swing * 0.09;
-      baseZ -= swing * 0.34;
-      rotX -= swing * (curHeldId ? 0.55 : 0.25);
-      rotZ += side * swing * 0.35;
+      let spd = 0.135;
+      if (isTwoHanded) {
+        if (step === 1) {
+          // 挥刀保持 0.185 高速，0.52 之后的 2 段衔接窗口放慢至 0.068
+          spd = Math.max(window.fpMeleeAnim.progress, 0.52) === window.fpMeleeAnim.progress ? 0.068 : 0.185;
+        } else if (step === 2) {
+          // 第 2 段起手调转衔接(0~0.32)放慢至 0.068，上挑发力(0.32~1.0)保持 0.115 迅猛斩出
+          spd = Math.min(window.fpMeleeAnim.progress, 0.32) === window.fpMeleeAnim.progress ? 0.068 : 0.115;
+        } else {
+          // 第 3 段独立收刀放慢至 0.045，沉稳优雅收刀
+          spd = 0.045;
+        }
+      }
+      window.fpMeleeAnim.progress += spd;
+
+
+      const p = Math.min(1, window.fpMeleeAnim.progress);
+
+      if (isTwoHanded) {
+        if (step === 1) {
+          if (Math.min(p, 0.20) === p) {
+            const k = 0.5 - 0.5 * Math.cos((p / 0.20) * Math.PI);
+            pose.ox = -0.06 * k;
+            pose.oy = 0.10 * k;
+            pose.oz = 0.16 * k;
+            pose.rx = 0.36 * k;
+            pose.ry = 0;
+            pose.rz = 0.08 * k;
+          } else if (Math.min(p, 0.52) === p) {
+            const t = (p - 0.20) / 0.32;
+            const k = t * t * (2.5 - 1.5 * t);
+            pose.ox = -0.06 - 0.18 * k;
+            pose.oy = 0.10 - 0.28 * k;
+            pose.oz = 0.16 - 0.44 * k;
+            pose.rx = 0.36 - 1.54 * k;
+            pose.ry = 0.15 * k;
+            pose.rz = 0.08 + 0.14 * k;
+          } else {
+            pose.ox = -0.24;
+            pose.oy = -0.18;
+            pose.oz = -0.28;
+            pose.rx = -1.18;
+            pose.ry = 0.15;
+            pose.rz = 0.22;
+          }
+        } else if (step === 2) {
+          if (Math.min(p, 0.32) === p) {
+            const k = 0.5 - 0.5 * Math.cos((p / 0.32) * Math.PI);
+            pose.ox = -0.24 - 0.26 * k;
+            pose.oy = -0.18 - 0.20 * k;
+            pose.oz = -0.28 + 0.04 * k;
+            pose.rx = -1.18 + 0.83 * k;
+            pose.ry = 0.15 * (1 - k);
+            pose.rz = 0.22 + 1.06 * k;
+          } else {
+            const t = (p - 0.32) / 0.68;
+            const k = t * t * (2.5 - 1.5 * t);
+            pose.ox = -0.50 + 0.62 * k;
+            pose.oy = -0.38 + 0.52 * k;
+            pose.oz = -0.24 - 0.12 * k;
+            pose.rx = -0.35;
+            pose.ry = 0;
+            pose.rz = 1.28 - 1.70 * k;
+          }
+        } else {
+          const st = window.fpMeleeAnim.sheatheStart;
+          const k = 0.5 - 0.5 * Math.cos(p * Math.PI);
+          const arcDip = Math.sin(p * Math.PI) * 0.06;
+          pose.ox = st.ox * (1 - k);
+          pose.oy = st.oy * (1 - k) - arcDip;
+          pose.oz = st.oz * (1 - k) + arcDip * 0.4;
+          pose.rx = st.rx * (1 - k) - arcDip * 1.3;
+          pose.ry = st.ry * (1 - k);
+          pose.rz = st.rz * (1 - k);
+        }
+      } else {
+        const swing = Math.sin(p * Math.PI);
+        pose.ox = -side * swing * 0.16;
+        pose.oy = swing * 0.09;
+        pose.oz = -swing * 0.34;
+        pose.rx = -swing * (curHeldId ? 0.55 : 0.25);
+        pose.ry = 0;
+        pose.rz = side * swing * 0.35;
+      }
+
+      fpMeleePivot.position.set(baseX + pose.ox, baseY + pose.oy, baseZ + pose.oz);
+      fpMeleePivot.rotation.set(rotX + pose.rx, rotY + pose.ry, rotZ + pose.rz);
+
+      const inActiveSwing = (step === 1 && Math.max(p, 0.22) === p && Math.min(p, 0.65) === p) ||
+                            (step === 2 && Math.max(p, 0.34) === p && Math.min(p, 0.88) === p);
+       if (inActiveSwing) {
+        const hitInfo = checkWeaponPhysicalCollision(window.fpMeleeAnim.dmgPending, isTwoHanded);
+        if (hitInfo) {
+          window.fpMeleeAnim.hasImpacted = true;
+          window.fpMeleeAnim.impactHoldTimer = 0;
+          window.fpMeleeAnim.camKickPitch = -0.042;
+          if (hitInfo.type === 'creature') {
+            window.spawnBloodMistEffect(hitInfo.point, isTwoHanded ? 26 : 14);
+            if (typeof playBeep === 'function') {
+              playBeep(72, 0.11, 0.24);
+              setTimeout(() => playBeep(145, 0.08, 0.18), 30);
+            }
+          } else {
+            if (typeof playBeep === 'function') playBeep(420, 0.06, 0.20);
+          }
+        }
+      }
+
+
+
+      if (!window.fpMeleeAnim.hasImpacted && (p === 1 || Math.max(p, 1) === p)) {
+        if (isTwoHanded && step === 1) {
+          if (window.isHoldingAttack && typeof window.triggerMeleeAttack === 'function') {
+            window.triggerMeleeAttack();
+          } else {
+            window.fpMeleeAnim.sheatheStart = { ...pose };
+            window.fpMeleeAnim.comboStep = 3;
+            window.fpMeleeAnim.progress = 0;
+          }
+        } else if (isTwoHanded && step === 2) {
+          window.fpMeleeAnim.sheatheStart = { ...pose };
+          window.fpMeleeAnim.comboStep = 3;
+          window.fpMeleeAnim.progress = 0;
+        } else {
+          window.fpMeleeAnim.active = false;
+          window.fpMeleeAnim.comboStep = 1;
+          if (window.isHoldingAttack && typeof window.triggerMeleeAttack === 'function') {
+            window.triggerMeleeAttack();
+          }
+        }
+      }
     }
-    if (p === 1 || Math.max(p, 1) === p) window.fpMeleeAnim.active = false;
+
+    baseX += pose.ox;
+    baseY += pose.oy;
+    baseZ += pose.oz;
+    rotX += pose.rx;
+    rotY += pose.ry;
+    rotZ += pose.rz;
   }
 
-  fpMeleePivot.position.set(baseX, baseY, baseZ);
-  fpMeleePivot.rotation.set(rotX, rotY, rotZ);
+  // === 防穿墙战术缩臂检测：贴近墙体/障碍物时自动将手中武器与手电平滑向怀里收拢，彻底杜绝武器穿墙 ===
+  let wallPullBack = 0;
+  if (typeof camera !== 'undefined' && typeof checkWallCollision === 'function' && typeof yaw !== 'undefined') {
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const sideX = Math.cos(yaw) * 0.16;
+    const sideZ = -Math.sin(yaw) * 0.16;
+    const probeDists = [0.42, 0.58, 0.74, 0.88];
+    for (let i = 0; i !== probeDists.length; i++) {
+      const d = probeDists[i];
+      const px = camera.position.x + fwdX * d + sideX;
+      const pz = camera.position.z + fwdZ * d + sideZ;
+      if (checkWallCollision(px, pz)) {
+        wallPullBack = Math.max(wallPullBack, (0.95 - d) * 0.58);
+        break;
+      }
+    }
+  }
+  window._fpWallRetract = (window._fpWallRetract || 0) + (wallPullBack - (window._fpWallRetract || 0)) * 0.28;
+  const retract = window._fpWallRetract;
+
+  if (flHandSide !== 0 && retract !== 0 && Math.max(retract, 0.005) === retract) {
+    fpFlashlightGroup.position.z += retract * 0.72;
+    fpFlashlightGroup.position.y += retract * 0.18;
+    fpFlashlightGroup.rotation.x += retract * 0.65;
+  }
+
+  if (typeof camera !== 'undefined' && typeof pitch !== 'undefined') {
+    window.fpMeleeAnim.camKickPitch *= 0.80;
+    camera.rotation.x = pitch + (window.fpMeleeAnim.camKickPitch || 0);
+  }
+
+  fpMeleePivot.position.set(baseX - retract * 0.16, baseY + retract * 0.22, baseZ + retract * 0.82);
+  fpMeleePivot.rotation.set(rotX + retract * 0.85, rotY, rotZ - retract * 0.25);
 }

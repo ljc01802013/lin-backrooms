@@ -204,3 +204,144 @@ function playBeep(freq, duration, vol = 0.12) {
     osc.stop(audioCtx.currentTime + duration);
   } catch (e) {}
 }
+
+/* =====================================================================
+   【大厅专属原创 BGM（每次重进/回大厅默认关闭，进局内毫秒级硬切断）】
+   ===================================================================== */
+(function () {
+  if (window.__backroomsLobbyBgmLoaded) return;
+  window.__backroomsLobbyBgmLoaded = true;
+
+  // 废除旧版全局 BGM 启动函数，防止旧脚本在局内偷放音乐
+  window.startBackroomsBGM = function () {};
+  try { localStorage.removeItem('br3d_lobby_bgm_on'); } catch (e) {}
+
+  const bgmAudio = new Audio('./audio/backrooms_bgm.mp3');
+  bgmAudio.loop = false;
+  bgmAudio.preload = 'auto';
+  bgmAudio.volume = 0.38;
+  bgmAudio.load();
+
+  let isLobbyMusicEnabled = false;
+
+  // 严格判断当前是否真正在大厅（start-screen 必须可见，且不处于加载/游玩中）
+  function checkIsInLobby() {
+    const startScreen = document.getElementById('start-screen');
+    if (!startScreen) return false;
+    const styleDisplay = startScreen.style.display;
+    const computedDisplay = window.getComputedStyle(startScreen).display;
+    if (styleDisplay === 'none' || computedDisplay === 'none') return false;
+    try {
+      if (typeof isPlaying !== 'undefined' && isPlaying) return false;
+    } catch (e) {}
+    return true;
+  }
+
+  function refreshLobbyMusicBtnUI() {
+    const btn = document.getElementById('lobby-top-right-bgm');
+    if (!btn) return;
+    btn.innerText = isLobbyMusicEnabled ? '🎵 音乐: 开' : '🔇 音乐: 关';
+    btn.style.borderColor = isLobbyMusicEnabled ? '#8ca868' : '#6b4c4c';
+    btn.style.color = isLobbyMusicEnabled ? '#ffd954' : '#a89999';
+  }
+
+  // 硬切断函数：立刻暂停、音量归零、进度归零、开关复位为关
+  window.resetLobbyMusicToOff = function () {
+    isLobbyMusicEnabled = false;
+    bgmAudio.pause();
+    bgmAudio.currentTime = 0;
+    refreshLobbyMusicBtnUI();
+  };
+
+  bgmAudio.addEventListener('ended', () => {
+    if (isLobbyMusicEnabled && checkIsInLobby()) {
+      bgmAudio.currentTime = 0;
+      bgmAudio.play().catch(() => {});
+    } else {
+      window.resetLobbyMusicToOff();
+    }
+  });
+
+  function mountLobbyMusicBtn() {
+    if (!document.body || document.getElementById('lobby-top-right-bgm')) return;
+    const btn = document.createElement('button');
+    btn.id = 'lobby-top-right-bgm';
+    btn.style.cssText = [
+      'position: fixed',
+      'top: 2vh',
+      'right: 1.5vw',
+      'background: rgba(22, 24, 16, 0.94)',
+      'color: #a89999',
+      'border: 1.5px solid #6b4c4c',
+      'padding: 0.9vh 1.4vw',
+      'font-family: "Courier New", Courier, monospace',
+      'font-size: clamp(11px, 1.05vw, 15px)',
+      'font-weight: bold',
+      'border-radius: 4px',
+      'cursor: pointer',
+      'z-index: 95',
+      'white-space: nowrap',
+      'box-shadow: 0 3px 12px rgba(0, 0, 0, 0.75)',
+      'transition: all 0.15s'
+    ].join(';');
+
+    const toggleLobbyMusic = (e) => {
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+
+      if (!checkIsInLobby()) {
+        window.resetLobbyMusicToOff();
+        return;
+      }
+
+      isLobbyMusicEnabled = !isLobbyMusicEnabled;
+      refreshLobbyMusicBtnUI();
+
+      if (isLobbyMusicEnabled) {
+        bgmAudio.muted = false;
+        bgmAudio.play().catch(() => {
+          bgmAudio.load();
+          bgmAudio.play().catch(() => {});
+        });
+      } else {
+        bgmAudio.pause();
+      }
+    };
+
+    btn.addEventListener('pointerdown', toggleLobbyMusic, true);
+    btn.onclick = (e) => { e.stopPropagation(); e.stopImmediatePropagation(); };
+
+    document.body.appendChild(btn);
+    refreshLobbyMusicBtnUI();
+  }
+
+  // 每 100ms 巡检 + 钩住 startGame 毫秒级硬切断
+  setInterval(() => {
+    mountLobbyMusicBtn();
+
+    if (typeof window.startGame === 'function' && !window.startGame.__stopLobbyBgmHooked) {
+      const origStart = window.startGame;
+      window.startGame = function () {
+        window.resetLobbyMusicToOff();
+        const btn = document.getElementById('lobby-top-right-bgm');
+        if (btn) btn.style.display = 'none';
+        return origStart.apply(this, arguments);
+      };
+      window.startGame.__stopLobbyBgmHooked = true;
+    }
+
+    const inLobby = checkIsInLobby();
+    const btn = document.getElementById('lobby-top-right-bgm');
+    if (btn) btn.style.display = inLobby ? 'block' : 'none';
+
+    if (!inLobby) {
+      if (isLobbyMusicEnabled || !bgmAudio.paused) {
+        window.resetLobbyMusicToOff();
+      }
+    } else if (isLobbyMusicEnabled && bgmAudio.paused) {
+      bgmAudio.play().catch(() => {});
+    }
+  }, 100);
+})();
+
