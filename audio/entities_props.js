@@ -297,8 +297,102 @@ function createManilaWoodFloorTex() {
   return tex;
 }
 
-const manilaWallMat = new THREE.MeshLambertMaterial({ color: 0xc7b999, emissive: 0x1c1810, emissiveIntensity: 0.15 });
+function createManilaWallpaperTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+
+  // 1. 图 1 同款暖米灰哑光壁纸底色 + 细腻织物肌理
+  ctx.fillStyle = '#cfc6b8';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i !== 900; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(138, 124, 108, 0.08)' : 'rgba(255, 250, 242, 0.09)';
+    ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
+  }
+
+  // 2. 经典欧式菱形卷草花纹（Damask 菱格对称花卉纹样）
+  const stepX = 64, stepY = 88;
+  ctx.strokeStyle = 'rgba(138, 120, 106, 0.62)';
+  ctx.fillStyle = 'rgba(146, 128, 114, 0.36)';
+  for (let row = -1; row !== 8; row++) {
+    for (let col = -1; col !== 10; col++) {
+      const cx = col * stepX + (row % 2 === 0 ? 0 : stepX * 0.5);
+      const cy = row * stepY;
+
+      // 菱形外花藤框
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 36);
+      ctx.bezierCurveTo(cx + 18, cy - 22, cx + 26, cy - 8, cx + 26, cy);
+      ctx.bezierCurveTo(cx + 26, cy + 12, cx + 14, cy + 24, cx, cy + 36);
+      ctx.bezierCurveTo(cx - 14, cy + 24, cx - 26, cy + 12, cx - 26, cy);
+      ctx.bezierCurveTo(cx - 26, cy - 8, cx - 18, cy - 22, cx, cy - 36);
+      ctx.stroke();
+
+      // 中心水滴花蕊与左右卷叶
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 18);
+      ctx.bezierCurveTo(cx + 10, cy - 6, cx + 10, cy + 8, cx, cy + 18);
+      ctx.bezierCurveTo(cx - 10, cy + 8, cx - 10, cy - 6, cx, cy - 18);
+      ctx.fill();
+
+      ctx.lineWidth = 1.6;
+      [-1, 1].forEach(dir => {
+        ctx.beginPath();
+        ctx.moveTo(cx + dir * 8, cy);
+        ctx.quadraticCurveTo(cx + dir * 18, cy - 12, cx + dir * 13, cy - 20);
+        ctx.moveTo(cx + dir * 8, cy + 4);
+        ctx.quadraticCurveTo(cx + dir * 18, cy + 14, cx + dir * 12, cy + 21);
+        ctx.stroke();
+      });
+    }
+  }
+
+  // 3. 顶部古典雕花腰线边框（还原图 1 天花板交界处装饰条）
+  ctx.fillStyle = '#b8a896';
+  ctx.fillRect(0, 0, 512, 24);
+  ctx.fillStyle = '#8f7d6b';
+  ctx.fillRect(0, 22, 512, 3);
+  for (let x = 8; Math.min(x, 512) === x; x += 24) {
+    ctx.strokeStyle = 'rgba(110, 94, 80, 0.65)';
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(x, 5, 14, 13);
+  }
+
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 1);
+  return tex;
+}
+
+function applyManilaSeamlessUV(mesh, w, h, d, offsetX, offsetY, offsetZ) {
+  const pos = mesh.geometry.attributes.position;
+  const norm = mesh.geometry.attributes.normal;
+  const uv = mesh.geometry.attributes.uv;
+  const tileW = 2.4;
+  for (let i = 0; i !== pos.count; i++) {
+    const vx = pos.getX(i) + offsetX;
+    const vy = pos.getY(i) + offsetY;
+    const vz = pos.getZ(i) + offsetZ;
+    const nx = Math.abs(norm.getX(i));
+    const uCoord = nx > 0.5 ? (vz / tileW) : (vx / tileW);
+    const vCoord = vy / WALL_HEIGHT;
+    uv.setXY(i, uCoord, vCoord);
+  }
+  uv.needsUpdate = true;
+}
+
+
+const manilaWallMat = new THREE.MeshLambertMaterial({
+  map: createManilaWallpaperTexture(),
+  color: 0xf7f2ea,
+  emissive: 0x1c1810,
+  emissiveIntensity: 0.12
+});
 const doorW = 1.35, doorH = 2.35, jambW = (CELL_SIZE - doorW) / 2;
+
 const frameTrimMat = new THREE.MeshLambertMaterial({ color: 0x4a3b28 });
 
 function createWallWithDoorway(cx, cz, isHorizontal) {
@@ -326,9 +420,16 @@ function createWallWithDoorway(cx, cz, isHorizontal) {
   if (isHorizontal) { leftTrim.position.set(cx - doorW / 2, doorH / 2, cz); rightTrim.position.set(cx + doorW / 2, doorH / 2, cz); }
   else { leftTrim.position.set(cx, doorH / 2, cz - doorW / 2); rightTrim.position.set(cx, doorH / 2, cz + doorW / 2); }
 
+  applyManilaSeamlessUV(w1, 0, 0, 0, w1.position.x, w1.position.y, w1.position.z);
+  applyManilaSeamlessUV(w2, 0, 0, 0, w2.position.x, w2.position.y, w2.position.z);
+  applyManilaSeamlessUV(topLintel, 0, 0, 0, topLintel.position.x, topLintel.position.y, topLintel.position.z);
+  applyManilaSeamlessUV(j1, 0, 0, 0, j1.position.x, j1.position.y, j1.position.z);
+  applyManilaSeamlessUV(j2, 0, 0, 0, j2.position.x, j2.position.y, j2.position.z);
+
   g.add(w1, w2, topLintel, j1, j2, topTrim, leftTrim, rightTrim);
   return g;
 }
+
 
 const roomHalf = CELL_SIZE * 1.48;
 const wallWest  = createWallWithDoorway(MANILA_C * CELL_SIZE - roomHalf, MANILA_R * CELL_SIZE, false);
@@ -376,8 +477,59 @@ const manilaLampPanel = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6), new TH
 manilaLampPanel.position.set(MANILA_C * CELL_SIZE, WALL_HEIGHT - 0.02, MANILA_R * CELL_SIZE);
 manilaLampPanel.rotation.x = Math.PI / 2;
 
+const outletMat = new THREE.MeshLambertMaterial({ color: 0xeae6df });
+const holeMat = new THREE.MeshBasicMaterial({ color: 0x2b2927 });
+[
+  { x: MANILA_C * CELL_SIZE - roomHalf + 0.09, z: MANILA_R * CELL_SIZE - 2.2, ry: Math.PI / 2 },
+  { x: MANILA_C * CELL_SIZE + 2.2, z: MANILA_R * CELL_SIZE - roomHalf + 0.09, ry: 0 }
+].forEach(cfg => {
+  const outlet = new THREE.Group();
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.02), outletMat);
+  const h1 = new THREE.Mesh(new THREE.CircleGeometry(0.008, 8), holeMat);
+  h1.position.set(-0.018, 0, 0.012);
+  const h2 = h1.clone();
+  h2.position.x = 0.018;
+  outlet.add(plate, h1, h2);
+  outlet.position.set(cfg.x, 0.42, cfg.z);
+  outlet.rotation.y = cfg.ry;
+  manilaGroup.add(outlet);
+});
+
+const rackX = MANILA_C * CELL_SIZE + 3.85;
+const rackZ = MANILA_R * CELL_SIZE + 3.85;
+const starterRackGroup = new THREE.Group();
+const rackWoodMat = new THREE.MeshLambertMaterial({ color: 0x5c3a21 });
+[[-0.55, -0.26], [0.55, -0.26], [-0.55, 0.26], [0.55, 0.26]].forEach(([px, pz]) => {
+  const post = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.55, 0.06), rackWoodMat);
+  post.position.set(px, 0.775, pz);
+  starterRackGroup.add(post);
+});
+[0.42, 1.02, 1.52].forEach(sy => {
+  const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.04, 0.58), rackWoodMat);
+  shelf.position.set(0, sy, 0);
+  starterRackGroup.add(shelf);
+});
+const starterBagMeshes = [];
+for (let bi = 0; bi !== 6; bi++) {
+  const row = Math.floor(bi / 3);
+  const col = bi % 3;
+  const bMesh = (window.PropModels && typeof window.PropModels.createDropItemModel === 'function')
+    ? window.PropModels.createDropItemModel('backpack')
+    : new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 0.16), new THREE.MeshLambertMaterial({ color: 0x4b5335 }));
+  bMesh.position.set(-0.34 + col * 0.34, (row === 0 ? 0.61 : 1.21), 0);
+  bMesh.rotation.y = (col - 1) * 0.12;
+  starterRackGroup.add(bMesh);
+  starterBagMeshes.push(bMesh);
+}
+starterRackGroup.position.set(rackX, 0, rackZ);
+starterRackGroup.rotation.y = -Math.PI / 4;
+manilaGroup.add(starterRackGroup);
+window.manilaStarterRack = { mesh: starterRackGroup, bagMeshes: starterBagMeshes, x: rackX, z: rackZ, claimed: false };
+
 manilaGroup.add(wallWest, wallEast, wallNorth, wallSouth, manilaFloor, manilaCeil, deskTop, deskPillar, deskBase, chairNorth, chairEast, megDocMesh, manilaLight, manilaLampPanel);
 scene.add(manilaGroup);
+
+
 
 let inManilaRoom = false, canReadMegDoc = false, isNearManilaDoor = false, showDoorPrompt = false;
 const interactRaycaster = new THREE.Raycaster(), screenCenter = new THREE.Vector2(0, 0);

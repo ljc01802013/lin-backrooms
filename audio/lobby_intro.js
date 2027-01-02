@@ -94,7 +94,7 @@
 
   window.playLobbyStaticSnow = function (durationMs = 800) {
     staticOverlay.style.display = 'block';
-    if (typeof playBeep === 'function') playBeep(180, durationMs / 1000, 0.12);
+    if (typeof playBeep === 'function') playBeep(180, durationMs / 1000, 0.032);
 
     const start = performance.now();
     function tickSnow(now) {
@@ -255,20 +255,6 @@
   const WORKER_ROOMS_API = 'https://br3d-lin.' + 'rinkishin.workers.dev/rooms';
   let isHosting3v3Public = false;
 
-  // 房主开启 3v3 公开房间后，每 5 秒上报一次人数心跳（未满 6 人时持续展示在列表）
-  setInterval(() => {
-    if (!isHosting3v3Public || !window.mpState || window.mpState.mode === 'solo' || !window.mpState.roomCode) return;
-    const count = (window.mpState.remotePlayers ? window.mpState.remotePlayers.size : 0) + 1;
-    fetch(WORKER_ROOMS_API, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code: window.mpState.roomCode,
-        host: window.accountState?.username || '探索者',
-        count
-      })
-    }).catch(() => {});
-  }, 5000);
 
   // 点击【▶ 进入后室】弹出的二选一模式窗口（正常探索 vs 3v3 对决）
   function showEntryModeSelectModal() {
@@ -293,10 +279,11 @@
             <div style="font-size:14px; font-weight:bold; color:#ffe885;">正常探索</div>
             <div style="font-size:11px; color:#9aa38c; margin-top:6px; line-height:1.4;">读取本地生存存档，单人或邀请好友合作求生</div>
           </button>
-          <button id="choice-3v3-btn" style="background:#261a1a; border:1.5px solid #c95b5b; border-radius:5px; padding:16px 12px; color:#ffe6e6; cursor:pointer; text-align:center; font-family:inherit;">
-            <div style="font-size:28px; margin-bottom:6px;">⚔️</div>
-            <div style="font-size:14px; font-weight:bold; color:#ff8080;">3v3 阵营对决</div>
-            <div style="font-size:11px; color:#c49a9a; margin-top:6px; line-height:1.4;">浏览所有未满员对局房间或自己创建一局</div>
+               <button id="choice-3v3-btn" style="position:relative; background:#1c1d1f; border:1.5px solid #525866; border-radius:5px; padding:16px 12px; color:#9ca3af; cursor:not-allowed; text-align:center; font-family:inherit; opacity:0.78;">
+            <span style="position:absolute; top:6px; right:6px; background:#374151; color:#fde047; border:1px solid #8a7d3b; font-size:10px; font-weight:bold; padding:1px 6px; border-radius:3px;">敬请期待</span>
+            <div style="font-size:28px; margin-bottom:6px; filter:grayscale(0.7);">⚔️</div>
+            <div style="font-size:14px; font-weight:bold; color:#9ca3af;">3v3 阵营对决</div>
+            <div style="font-size:11px; color:#6b7280; margin-top:6px; line-height:1.4;">对抗玩法正在施工中，敬请期待</div>
           </button>
         </div>
       </div>
@@ -312,9 +299,9 @@
         startGame(0, false);
       }
     };
-    modal.querySelector('#choice-3v3-btn').onclick = () => {
-      modal.style.display = 'none';
-      open3v3RoomBrowserModal();
+    modal.querySelector('#choice-3v3-btn').onclick = (e) => {
+      e.stopPropagation();
+      if (typeof showToast === 'function') showToast('⚔️ 3v3 阵营对决正在开发中，敬请期待！');
     };
   }
 

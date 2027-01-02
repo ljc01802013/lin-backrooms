@@ -5,13 +5,14 @@
   if (window.__level1EntitiesBenchesLoaded) return;
   window.__level1EntitiesBenchesLoaded = true;
 
-  const NEW_ITEMS = {
-    moth_dust:      { id: 'moth_dust',      name: '微光磷粉',     size: 1, icon: '✨', desc: '1格 | 1级飞蛾掉落，可净化或制闪光爆弹' },
-    flash_bomb:     { id: 'flash_bomb',     name: '磷粉闪光爆弹', size: 1, icon: '💣', desc: '1格 | 武器派造物：按F引爆强光致盲周边实体' },
-    beast_core:     { id: 'beast_core',     name: '猎犬兽核',     size: 1, icon: '🔮', desc: '1格 | 2级猎犬核心，融合派净化可获野性冲刺' },
-    hound_tooth:    { id: 'hound_tooth',    name: '锯齿犬齿',     size: 1, icon: '🦷', desc: '1格 | 2级猎犬利齿，研发锯齿骨刃关键材料' },
-    serrated_blade: { id: 'serrated_blade', name: '锯齿骨刃',     size: 2, icon: '🗡️', desc: '2格 | 武器派异常近战武装：按F高速斩击实体' }
+   const NEW_ITEMS = {
+    moth_dust:      { id: 'moth_dust',      name: '微光磷粉',     w: 1, h: 1, size: 1, icon: '✨', desc: '1格 | 1级飞蛾掉落，可净化或制闪光爆弹' },
+    flash_bomb:     { id: 'flash_bomb',     name: '磷粉闪光爆弹', w: 1, h: 1, size: 1, icon: '💣', desc: '1格 | 武器派造物：按F引爆强光致盲周边实体' },
+    beast_core:     { id: 'beast_core',     name: '猎犬兽核',     w: 2, h: 2, size: 4, icon: '🔮', desc: '2×2格 | 2级猎犬核心，融合派净化可获野性冲刺' },
+    hound_tooth:    { id: 'hound_tooth',    name: '锯齿犬齿',     w: 1, h: 1, size: 1, icon: '🦷', desc: '1格 | 2级猎犬利齿，研发锯齿骨刃关键材料' },
+    serrated_blade: { id: 'serrated_blade', name: '锯齿骨刃',     w: 1, h: 4, size: 4, icon: '🗡️', desc: '4格 (1×4) | 武器派异常近战武装：按F高速斩击实体' }
   };
+
 
   function registerNewItems() {
     if (typeof ITEM_DEFS !== 'undefined') Object.assign(ITEM_DEFS, NEW_ITEMS);
@@ -349,29 +350,43 @@
     window.customObstacleBoxes = (window.customObstacleBoxes || []).filter(b => b.level !== 1);
     if (typeof currentLevel === 'undefined' || currentLevel !== 1 || !window.PropModels || !window.EntityModels) return;
 
+      // 通用工具：直接读取 3D 建模真实几何包围盒（含旋转缩放），自动生成 1:1 贴合碰撞箱
+    const registerMeshCollider = (mesh, level = 1, trim = 0.03) => {
+      if (!mesh || typeof THREE === 'undefined') return;
+      mesh.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(mesh);
+      if (box.isEmpty()) return;
+      const cx = (box.min.x + box.max.x) * 0.5;
+      const cz = (box.min.z + box.max.z) * 0.5;
+      const halfW = Math.max(0.12, (box.max.x - box.min.x) * 0.5 - trim);
+      const halfD = Math.max(0.12, (box.max.z - box.min.z) * 0.5 - trim);
+      window.customObstacleBoxes.push({ level, x: cx, z: cz, halfW, halfD });
+    };
+
     const cs = typeof CELL_SIZE !== 'undefined' ? CELL_SIZE : 4;
-    // 1. 生成净化祭坛与武器研发台（放在出生点正前方左右两侧，一睁眼就能看见）
+    // 1. 生成净化祭坛与武器研发台（碰撞箱 100% 自动贴合建模真实尺寸）
     const altar = window.PropModels.createPurificationAltar();
     altar.mesh.position.set(1.8 * cs, 0, 2.3 * cs);
     scene.add(altar.mesh);
     l1Benches.push({ type: 'altar', ...altar });
-    window.customObstacleBoxes.push({ level: 1, x: 1.8 * cs, z: 2.3 * cs, halfW: 0.85, halfD: 0.85 });
+    registerMeshCollider(altar.mesh, 1, 0.04);
 
     const wb = window.PropModels.createWeaponsWorkbench();
     wb.mesh.position.set(3.3 * cs, 0, 2.3 * cs);
     scene.add(wb.mesh);
     l1Benches.push({ type: 'workbench', ...wb });
-    window.customObstacleBoxes.push({ level: 1, x: 3.3 * cs, z: 2.3 * cs, halfW: 0.45, halfD: 0.76 });
+    registerMeshCollider(wb.mesh, 1, 0.03);
 
-    // 2. 仓库主厅摆放重型金属货架与木箱（带碰撞箱）
+    // 2. 仓库主厅摆放重型金属货架与木箱（自动识别旋转后的真实建模包围盒）
     [[8.5, 3.2, 0], [13.5, 3.2, 0], [8.5, 7.2, Math.PI / 2], [13.5, 7.2, Math.PI / 2]].forEach(([rx, rz, rot]) => {
       const rack = window.PropModels.createWarehouseRack();
       rack.position.set(rx * cs, 0, rz * cs);
       rack.rotation.y = rot;
       scene.add(rack);
       l1Props.push(rack);
-      window.customObstacleBoxes.push({ level: 1, x: rx * cs, z: rz * cs, halfW: rot ? 0.45 : 1.0, halfD: rot ? 1.0 : 0.45 });
+      registerMeshCollider(rack, 1, 0.02);
     });
+
 
     const alreadyHasFixedCrowbar = typeof worldPickups !== 'undefined' && worldPickups.some(p => !p.picked && p.isFixedRespawn && p.itemId === 'crowbar');
     if (!alreadyHasFixedCrowbar) {
@@ -410,12 +425,13 @@
     if (typeof currentLevel === 'undefined' || currentLevel !== 1) return;
     l1Benches.forEach(b => { if (b.orb) b.orb.rotation.y += dt * 1.8; if (b.ring) b.ring.rotation.z -= dt * 2.2; });
        const allFloatDrops = typeof worldPickups !== 'undefined' ? worldPickups : l1LootDrops;
-    allFloatDrops.forEach((d, idx) => {
-      if (!d.picked && d.mesh) {
-        d.mesh.position.y = 0.45 + Math.sin(nowSec * 2.8 + idx) * 0.07;
-        d.mesh.rotation.y += dt * 1.8;
+    allFloatDrops.forEach((d) => {
+      if (!d.picked && d.mesh && !d.isCrateLoot) {
+        d.mesh.position.y = 0.16;
       }
     });
+
+
     if (window.fusionTraits.glimmerSense && typeof ambientLight !== 'undefined') ambientLight.intensity = Math.max(ambientLight.intensity, 0.48);
 
        const isHost = typeof window.isCurrentRoomAuthority === 'function' ? window.isCurrentRoomAuthority() : true;
@@ -825,26 +841,71 @@
 
 
 
-   window.getLevel1InteractPrompt = function () {
-    if (typeof currentLevel === 'undefined' || currentLevel !== 1 || typeof camera === 'undefined') return '';
-    for (const b of l1Benches) {
-      const dist = Math.hypot(camera.position.x - b.mesh.position.x, camera.position.z - b.mesh.position.z);
-      if (Math.min(dist, 2.7) === dist) {
-        return b.type === 'altar' ? '使用净化祭坛' : '使用武器研发台';
-      }
+  const _benchRay = typeof THREE !== 'undefined' ? new THREE.Raycaster() : null;
+  const _benchCenter = typeof THREE !== 'undefined' ? new THREE.Vector2(0, 0) : null;
+
+  window.getAimedLevel1Bench = function () {
+    if (typeof currentLevel === 'undefined' || currentLevel !== 1 || typeof camera === 'undefined' || !_benchRay || l1Benches.length === 0) return null;
+    _benchRay.setFromCamera(_benchCenter, camera);
+    _benchRay.far = 3.1;
+    const targets = l1Benches.map(b => b.mesh);
+    if (typeof wallInstanced !== 'undefined' && wallInstanced) targets.push(wallInstanced);
+    const hits = _benchRay.intersectObjects(targets, true);
+    if (hits.length === 0) return null;
+    let obj = hits[0].object;
+    while (obj) {
+      const found = l1Benches.find(b => b.mesh === obj);
+      if (found) return found;
+      obj = obj.parent;
     }
+    return null;
+  };
+
+   window.getAimedLevel1Corpse = function () {
+    if (typeof currentLevel === 'undefined' || currentLevel !== 1 || typeof camera === 'undefined' || !_benchRay) return null;
+    const corpseTargets = [];
     for (let i = 0; i !== l1Entities.length; i++) {
-      const e = l1Entities[i];
-      if (e.isCorpse && Math.min(Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z), 2.6) === Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z)) {
-        return e.kind === 'moth' ? '检视飞蛾标本' : '检视猎犬标本';
-      }
+      if (l1Entities[i].isCorpse && l1Entities[i].mesh) corpseTargets.push(l1Entities[i].mesh);
     }
-    if (typeof entityGroup !== 'undefined' && (window.bacteriaHp || 0) === 0) {
-      const bd = Math.hypot(camera.position.x - entityGroup.position.x, camera.position.z - entityGroup.position.z);
-      if (Math.min(bd, 2.7) === bd) return '检视细菌残骸';
+    const hasDeadBacteria = typeof entityGroup !== 'undefined' && (window.bacteriaHp || 0) === 0;
+    if (hasDeadBacteria) corpseTargets.push(entityGroup);
+    if (corpseTargets.length === 0) return null;
+
+    _benchRay.setFromCamera(_benchCenter, camera);
+    _benchRay.far = 3.0;
+    const allTargets = [...corpseTargets];
+    if (typeof wallInstanced !== 'undefined' && wallInstanced) allTargets.push(wallInstanced);
+    const hits = _benchRay.intersectObjects(allTargets, true);
+    if (hits.length === 0) return null;
+
+    let obj = hits[0].object;
+    while (obj) {
+      if (hasDeadBacteria && obj === entityGroup) {
+        return { ent: { kind: 'bacteria', isCorpse: true, looted: !!window.bacteriaLooted }, idx: -1, label: '检视细菌残骸' };
+      }
+      const foundIdx = l1Entities.findIndex(e => e.isCorpse && e.mesh === obj);
+      if (foundIdx !== -1) {
+        const ent = l1Entities[foundIdx];
+        return { ent, idx: foundIdx, label: ent.kind === 'moth' ? '检视飞蛾标本' : '检视猎犬标本' };
+      }
+      obj = obj.parent;
+    }
+    return null;
+  };
+
+  window.getLevel1InteractPrompt = function () {
+    if (typeof currentLevel === 'undefined' || currentLevel !== 1 || typeof camera === 'undefined') return '';
+    const aimedBench = window.getAimedLevel1Bench();
+    if (aimedBench) {
+      return aimedBench.type === 'altar' ? '使用净化祭坛' : '使用武器研发台';
+    }
+    const aimedCorpse = window.getAimedLevel1Corpse();
+    if (aimedCorpse) {
+      return aimedCorpse.label;
     }
     return '';
   };
+
 
   window.applyHoundDamageToTarget = function (targetPeerId, hpDmg, sanDmg, isPounce) {
     if (targetPeerId === 'HOST') {
@@ -1139,24 +1200,19 @@
     }
     if (typeof window.triggerInteraction === 'function' && !window.triggerInteraction.__l1Patched) {
       const orig = window.triggerInteraction;
-      window.triggerInteraction = function () {
+        window.triggerInteraction = function () {
         if (typeof currentLevel !== 'undefined' && currentLevel === 1) {
-          for (const d of l1LootDrops) if (!d.picked && Math.hypot(camera.position.x - d.mesh.position.x, camera.position.z - d.mesh.position.z) < 2.4 && tryPickupItem(d.itemId)) { d.picked = true; scene.remove(d.mesh); if (typeof window.broadcastWorldEvent === 'function') window.broadcastWorldEvent('PICKUP_ITEM', { dropUid: d.dropUid }); return; }
-          for (const b of l1Benches) if (Math.hypot(camera.position.x - b.mesh.position.x, camera.position.z - b.mesh.position.z) < 2.6) { window.openLevel1BenchModal(b.type); return; }
-                    for (let i = 0; i < l1Entities.length; i++) {
-            const e = l1Entities[i];
-            if (e.isCorpse && Math.min(Math.hypot(camera.position.x - e.mesh.position.x, camera.position.z - e.mesh.position.z), 2.5) !== 2.5) {
-              if (typeof window.openCorpseInspectModal === 'function') window.openCorpseInspectModal(e, i);
-              return;
-            }
-          }
-          if (typeof entityGroup !== 'undefined' && (window.bacteriaHp || 0) === 0 && Math.min(Math.hypot(camera.position.x - entityGroup.position.x, camera.position.z - entityGroup.position.z), 2.6) !== 2.6) {
-            if (typeof window.openCorpseInspectModal === 'function') window.openCorpseInspectModal({ kind: 'bacteria', isCorpse: true, looted: !!window.bacteriaLooted }, -1);
+          const aimedBench = window.getAimedLevel1Bench();
+          if (aimedBench) { window.openLevel1BenchModal(aimedBench.type); return; }
+          const aimedCorpse = window.getAimedLevel1Corpse();
+          if (aimedCorpse && typeof window.openCorpseInspectModal === 'function') {
+            window.openCorpseInspectModal(aimedCorpse.ent, aimedCorpse.idx);
             return;
           }
-         }
+        }
         return orig.apply(this, arguments);
       };
+
       window.triggerInteraction.__l1Patched = true;
     }
     if (typeof window.useActiveHandItem === 'function' && !window.useActiveHandItem.__l1Patched) {
@@ -1173,4 +1229,107 @@
       window.useActiveHandItem.__l1Patched = true;
     }
   }, 300);
+
+  // === 全层级 16×16 区块随机 M.E.G. 补给箱系统 ===
+  window.supplyCratesMap = window.supplyCratesMap || new Map();
+  window.openedCrateUids = window.openedCrateUids || new Set();
+  const CRATE_LOOT_POOL = ['dragon_meat_can', 'almond_water', 'battery', 'bandage', 'ration'];
+
+  window.openSupplyCrate = function (crate, fromNet = false) {
+    if (!crate || crate.opened) return;
+    crate.opened = true;
+    window.openedCrateUids.add(crate.uid);
+    if (typeof playBeep === 'function') playBeep(320, 0.14, 0.15);
+
+    if (!fromNet && typeof window.broadcastWorldEvent === 'function') {
+      window.broadcastWorldEvent('OPEN_CRATE', { crateUid: crate.uid });
+    }
+    if (fromNet || typeof worldPickups === 'undefined' || typeof scene === 'undefined') return;
+    const offsets = [[-0.22, 0.03], [0.0, -0.05], [0.22, 0.03]];
+    crate.lootIds.forEach((itemId, idx) => {
+      const def = (typeof ITEM_DEFS !== 'undefined' && ITEM_DEFS[itemId]) || { name: itemId, size: 1 };
+      const mesh = (window.PropModels && typeof window.PropModels.createDropItemModel === 'function')
+        ? window.PropModels.createDropItemModel(itemId)
+        : new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.16), new THREE.MeshStandardMaterial({ color: 0xd4be6a }));
+      const [ox, oz] = offsets[idx % offsets.length];
+      const cosR = Math.cos(crate.rotY), sinR = Math.sin(crate.rotY);
+      const wx = crate.x + ox * cosR + oz * sinR;
+      const wz = crate.z - ox * sinR + oz * cosR;
+      const wy = itemId === 'dragon_meat_can' ? 0.09 : 0.16;
+      const dropUid = `${crate.uid}_it_${idx}`;
+      mesh.position.set(wx, wy, wz);
+      mesh.rotation.y = crate.rotY + idx * 0.6;
+      scene.add(mesh);
+      worldPickups.push({ itemId, label: `${def.name} (${def.size || 1}格)`, mesh, picked: false, dropUid, isCrateLoot: true });
+      if (typeof window.broadcastWorldEvent === 'function') {
+        window.broadcastWorldEvent('SPAWN_DROP', { itemId, x: wx, y: wy, z: wz, dropUid });
+      }
+    });
+  };
+
+  window.syncSupplyCratesForChunks = function (level, centerCx, centerCz) {
+    if (level === 0) return;
+    if (!window.PropModels || typeof window.PropModels.createSupplyCrateModel !== 'function' || typeof scene === 'undefined') return;
+
+    const seed = window.currentMazeSeed || 133742;
+    const cs = typeof CHUNK_SIZE !== 'undefined' ? CHUNK_SIZE : 16;
+    const rad = typeof ACTIVE_CHUNK_RADIUS !== 'undefined' ? ACTIVE_CHUNK_RADIUS : 1;
+    const cellSz = typeof CELL_SIZE !== 'undefined' ? CELL_SIZE : 4;
+
+    for (const c of window.supplyCratesMap.values()) {
+      c.mesh.visible = (c.level === level) &&
+        Math.max(c.cx, centerCx - rad) === c.cx && Math.min(c.cx, centerCx + rad) === c.cx &&
+        Math.max(c.cz, centerCz - rad) === c.cz && Math.min(c.cz, centerCz + rad) === c.cz;
+    }
+
+    for (let dz = -rad; Math.min(dz, rad) === dz; dz++) {
+      for (let dx = -rad; Math.min(dx, rad) === dx; dx++) {
+        const cx = centerCx + dx, cz = centerCz + dz;
+        const baseKey = `${seed}_${level}_${cx}_${cz}`;
+        if (window.supplyCratesMap.has(baseKey + '_0')) continue;
+
+        let h = (Math.imul(seed, 2654435761) + Math.imul(level + 3, 1597334677) + Math.imul(cx, 3812015801) + Math.imul(cz, 958689233)) >>> 0;
+        const nextR = () => { h = (Math.imul(h ^ (h >>> 15), 2246822519) + 3266489917) >>> 0; return h / 4294967296; };
+
+        const crateCount = 1 + (nextR() > 0.45 ? 1 : 0);
+        for (let k = 0; k !== crateCount; k++) {
+          const uid = `${baseKey}_${k}`;
+          let placed = false;
+          for (let tryN = 0; tryN !== 18 && !placed; tryN++) {
+            const lc = 2 + Math.floor(nextR() * (cs - 4));
+            const lr = 2 + Math.floor(nextR() * (cs - 4));
+            const gc = cx * cs + lc, gr = cz * cs + lr;
+            const inManila = (level === 0) && Math.max(gc, 17) === gc && Math.min(gc, 23) === gc && Math.max(gr, 17) === gr && Math.min(gr, 23) === gr;
+            if (inManila || (typeof window.getWorldCellAt === 'function' && window.getWorldCellAt(gc, gr) !== 0)) continue;
+
+            const wx = gc * cellSz + (nextR() - 0.5) * 1.1;
+            const wz = gr * cellSz + (nextR() - 0.5) * 1.1;
+            const rotY = Math.floor(nextR() * 4) * (Math.PI / 2);
+            const lootNum = 2 + (nextR() > 0.5 ? 1 : 0);
+            const lootIds = [];
+            for (let li = 0; li !== lootNum; li++) {
+              lootIds.push(CRATE_LOOT_POOL[Math.floor(nextR() * CRATE_LOOT_POOL.length)]);
+            }
+
+            const built = window.PropModels.createSupplyCrateModel();
+            built.mesh.position.set(wx, 0, wz);
+            built.mesh.rotation.y = rotY;
+            scene.add(built.mesh);
+
+            const isOpened = window.openedCrateUids.has(uid);
+            if (isOpened) built.lidPivot.rotation.x = -1.82;
+
+            window.customObstacleBoxes = window.customObstacleBoxes || [];
+            window.customObstacleBoxes.push({ level, x: wx, z: wz, halfW: 0.44, halfD: 0.34, crateUid: uid });
+            window.supplyCratesMap.set(uid, {
+              uid, level, cx, cz, x: wx, z: wz, rotY,
+              mesh: built.mesh, lidPivot: built.lidPivot,
+              opened: isOpened, lootIds
+            });
+            placed = true;
+          }
+        }
+      }
+    }
+  };
 })();

@@ -64,9 +64,9 @@
       bandpass.Q.setValueAtTime(0.6, now);
 
       const gain = audioCtx.createGain();
-      gain.gain.setValueAtTime(0.01, now);
-      gain.gain.linearRampToValueAtTime(0.22, now + 0.12);
-      gain.gain.setValueAtTime(0.22, now + durationSec * 0.72);
+      gain.gain.setValueAtTime(0.005, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.12);
+      gain.gain.setValueAtTime(0.055, now + durationSec * 0.72);
       gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
 
       src.connect(bandpass);

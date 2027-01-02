@@ -1116,6 +1116,9 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
           p.picked = true;
           scene.remove(p.mesh);
         }
+      } else if (msg.event === 'OPEN_CRATE' && window.supplyCratesMap && typeof window.openSupplyCrate === 'function') {
+        const targetCrate = window.supplyCratesMap.get(msg.crateUid);
+        if (targetCrate) window.openSupplyCrate(targetCrate, true);
       } else if (msg.event === 'LOOT_CORPSE' && typeof window.handleRemoteLootCorpse === 'function') {
         window.handleRemoteLootCorpse(msg);
 
@@ -1244,7 +1247,9 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
         isTransformed: typeof window.entityAssimilation !== 'undefined' ? window.entityAssimilation.isTransformed : false,
         isCrouching: !!phys.isCrouching,
         isSliding: !!phys.isSliding,
-        heldItemId: curHeld ? curHeld.id : '',
+              heldItemId: (window.fpPickupAnim && window.fpPickupAnim.active) ? '' : (curHeld ? curHeld.id : ''),
+        isPickingUp: !!(window.fpPickupAnim && window.fpPickupAnim.active),
+        isDrawing: !!(window.fpDrawAnim && window.fpDrawAnim.active),
         isAttacking: !!(window.fpMeleeAnim && window.fpMeleeAnim.active && window.fpMeleeAnim.comboStep !== 3),
         attackStep: (window.fpMeleeAnim && window.fpMeleeAnim.comboStep) || 1,
         isDowned: window.mpState.isDowned,
@@ -1304,17 +1309,23 @@ window._meshAttachPeer = function (peerObj, isHost, entryHostId = null) {
           if (itemMesh) rec.heldMount.add(itemMesh);
         }
       }
-
       if (rec.armR) {
         if (s.isAttacking) {
           const swingWave = Math.sin(performance.now() * 0.024);
           rec.armR.rotation.x = s.attackStep === 2 ? (-0.4 + swingWave * 0.9) : (0.5 + swingWave * 1.15);
           rec.armR.rotation.z = s.attackStep === 2 ? (swingWave * 0.85) : 0;
+        } else if (s.isPickingUp) {
+          rec.armR.rotation.x += (0.85 - rec.armR.rotation.x) * 0.35;
+          rec.armR.rotation.z += (-0.18 - rec.armR.rotation.z) * 0.35;
+        } else if (s.isDrawing) {
+          rec.armR.rotation.x += (-0.45 - rec.armR.rotation.x) * 0.35;
+          rec.armR.rotation.z += (0.15 - rec.armR.rotation.z) * 0.35;
         } else {
           rec.armR.rotation.x += (0 - rec.armR.rotation.x) * 0.25;
           rec.armR.rotation.z += (0 - rec.armR.rotation.z) * 0.25;
         }
       }
+
 
       if (s.isDowned) {
         rec.mesh.position.y = 0.25;

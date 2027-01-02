@@ -3,9 +3,14 @@
    ===================================================================== */
 const CELL_SIZE = 4;
 const WALL_HEIGHT = 3.8;
-const ROWS = 25;
-const COLS = 25;
-const MAZE = Array.from({ length: ROWS }, () => Array(COLS).fill(1));
+const CHUNK_SIZE = 16;
+const ACTIVE_CHUNK_RADIUS = 1; // 周围 3x3 共 9 个 16x16 区块（48x48 格）
+const ROWS = CHUNK_SIZE * (ACTIVE_CHUNK_RADIUS * 2 + 1);
+const COLS = CHUNK_SIZE * (ACTIVE_CHUNK_RADIUS * 2 + 1);
+const MAZE = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+window.worldChunksCache = new Map();
+window.currentCenterChunk = { cx: 0, cz: 0, level: -1 };
+
 
   // 生成宽敞的后室 Level 0 空间（基础连通 + 随机大开间 + 稀疏隔断墙 + 柱子与窥视缝）
 // 生成宽敞的后室 Level 0 空间（基础连通 + 随机大开间 + 稀疏隔断墙 + 柱子与窥视缝）
@@ -114,7 +119,126 @@ function generateRandomLevel0Maze() {
   }
 }
 
-generateRandomLevel0Maze();
+function hashChunkSeed(seed, level, cx, cz) {
+  let h = (Math.imul(seed || 1337, 374761393) + Math.imul(level + 1, 668265263) + Math.imul(cx, 1274126177) + Math.imul(cz, 2246822519)) >>> 0;
+  return function () {
+    h += 0x6D2B79F5;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+window.getOrCreateWorldChunk = function (level, cx, cz) {
+  const seed = window.currentMazeSeed || 133742;
+  const key = `${seed}_${level}_${cx}_${cz}`;
+  if (window.worldChunksCache.has(key)) return window.worldChunksCache.get(key);
+
+  const grid = Array.from({ length: CHUNK_SIZE }, () => Array(CHUNK_SIZE).fill(1));
+  const rand = hashChunkSeed(seed, level, cx, cz);
+
+  // 完全复刻 Level 0 原版公式：1. DFS 连通迷宫基底
+  const carve = (r, c) => {
+    grid[r][c] = 0;
+    const dirs = [[-2, 0], [2, 0], [0, -2], [0, 2]];
+    for (let i = dirs.length - 1; i !== 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = dirs[i]; dirs[i] = dirs[j]; dirs[j] = tmp;
+    }
+    for (const [dr, dc] of dirs) {
+      const nr = r + dr, nc = c + dc;
+      if (Math.max(nr, 1) === nr && Math.min(nr, CHUNK_SIZE - 2) === nr &&
+          Math.max(nc, 1) === nc && Math.min(nc, CHUNK_SIZE - 2) === nc && grid[nr][nc] === 1) {
+        grid[r + dr / 2][c + dc / 2] = 0;
+        carve(nr, nc);
+      }
+    }
+  };
+  carve(1, 1);
+
+  // 2. 复刻 Level 0 随机大开间（16x16 区块按面积比例投放 6 个大开间）
+  for (let roomIdx = 0; roomIdx !== 6; roomIdx++) {
+    const roomH = 2 + Math.floor(rand() * 2);
+    const roomW = 2 + Math.floor(rand() * 3);
+    const startR = 1 + Math.floor(rand() * (CHUNK_SIZE - roomH - 2));
+    const startC = 1 + Math.floor(rand() * (CHUNK_SIZE - roomW - 2));
+    for (let r = startR; r !== startR + roomH; r++) {
+      for (let c = startC; c !== startC + roomW; c++) grid[r][c] = 0;
+    }
+  }
+
+   // 3. 复刻 Level 0 稀疏隔断墙公式（含边界随机打散，彻底消除 16x16 区块方框与井字格接缝）
+  for (let k = 0; k !== 54; k++) {
+    const rr = Math.floor(rand() * CHUNK_SIZE);
+    const cc = Math.floor(rand() * CHUNK_SIZE);
+    grid[rr][cc] = 0;
+  }
+
+  // 4. 随机连通走廊（非对称随机位置打通，保证相邻区块自然连通又不显井字格）
+  const gA = 2 + Math.floor(rand() * 5);
+  const gB = 9 + Math.floor(rand() * 5);
+  [gA, gB].forEach(g => {
+    grid[0][g] = 0; grid[1][g] = 0;
+    grid[CHUNK_SIZE - 1][g] = 0; grid[CHUNK_SIZE - 2][g] = 0;
+    grid[g][0] = 0; grid[g][1] = 0;
+    grid[g][CHUNK_SIZE - 1] = 0; grid[g][CHUNK_SIZE - 2] = 0;
+  });
+
+
+  // 5. 复刻 Level 0 2号方柱与 3号窥视细缝
+  for (let r = 2; r !== CHUNK_SIZE - 2; r++) {
+    for (let c = 2; c !== CHUNK_SIZE - 2; c++) {
+      if (grid[r][c] === 0 && grid[r - 1][c] === 0 && grid[r + 1][c] === 0 && grid[r][c - 1] === 0 && grid[r][c + 1] === 0) {
+        if (rand() < 0.16) grid[r][c] = 2;
+      } else if (grid[r][c] === 1 && ((grid[r - 1][c] === 0 && grid[r + 1][c] === 0 && grid[r][c - 1] === 1 && grid[r][c + 1] === 1) ||
+                                       (grid[r][c - 1] === 0 && grid[r][c + 1] === 0 && grid[r - 1][c] === 1 && grid[r + 1][c] === 1))) {
+        if (rand() < 0.22) grid[r][c] = 3;
+      }
+    }
+  }
+
+  // 6. 出生区块保护：Level 0 出生点 (4,4) 空旷 + 马尼拉安全屋 (17~23, 17~23) 绝对清空；Level 1 基地保护
+  if (cx === 0 && cz === 0 && level === 0) {
+    for (let r = 2; r !== 6; r++) {
+      for (let c = 2; c !== 6; c++) grid[r][c] = 0;
+    }
+  }
+  // Level 0 马尼拉安全屋区域 (16~24, 16~24) 绝对清空，防止随机黄墙穿入房间内部
+  if (level === 0) {
+    for (let lr = 0; lr !== CHUNK_SIZE; lr++) {
+      for (let lc = 0; lc !== CHUNK_SIZE; lc++) {
+        const gr = cz * CHUNK_SIZE + lr, gc = cx * CHUNK_SIZE + lc;
+        if (Math.max(gr, 16) === gr && Math.min(gr, 24) === gr && Math.max(gc, 16) === gc && Math.min(gc, 24) === gc) {
+          grid[lr][lc] = 0;
+        }
+      }
+    }
+  }
+
+  if (cx === 0 && cz === 0 && level === 1 && typeof MAZE_LEVEL1 !== 'undefined') {
+    for (let r = 0; r !== CHUNK_SIZE; r++) {
+      for (let c = 0; c !== CHUNK_SIZE; c++) grid[r][c] = MAZE_LEVEL1[r][c];
+    }
+    [3, 12].forEach(g => {
+      grid[0][g] = 0; grid[CHUNK_SIZE - 1][g] = 0;
+      grid[g][0] = 0; grid[g][CHUNK_SIZE - 1] = 0;
+    });
+  }
+
+  window.worldChunksCache.set(key, grid);
+  return grid;
+};
+
+
+window.getWorldCellAt = function (gc, gr) {
+  const lv = typeof currentLevel !== 'undefined' ? currentLevel : 0;
+  const cx = Math.floor(gc / CHUNK_SIZE);
+  const cz = Math.floor(gr / CHUNK_SIZE);
+  const lc = ((gc % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+  const lr = ((gr % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+  const chunk = window.getOrCreateWorldChunk(lv, cx, cz);
+  return (chunk && chunk[lr]) ? chunk[lr][lc] : 1;
+};
 const MAZE_LEVEL0 = MAZE.map(row => [...row]);
 
 // Level 1 专属布局：宜居地带（左上安全基地 + 中央巨柱混凝土主仓 + 右下货运隔间区）
@@ -277,10 +401,110 @@ scene.add(ceilMesh);
 
 const wallGeo = new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE);
 const wallMat = new THREE.MeshLambertMaterial({ map: createWallTexture() });
-const wallInstanced = new THREE.InstancedMesh(wallGeo, wallMat, ROWS * COLS * 2);
+const wallInstanced = new THREE.InstancedMesh(wallGeo, wallMat, 1);
+wallInstanced.visible = false;
 scene.add(wallInstanced);
-wallInstanced.castShadow = true;
-wallInstanced.receiveShadow = true;
+
+window.chunkMeshCache = new Map();
+window.buildChunkWallMesh = function (level, cx, cz) {
+  const seed = window.currentMazeSeed || 133742;
+  const key = `${seed}_${level}_${cx}_${cz}`;
+  if (window.chunkMeshCache.has(key)) return window.chunkMeshCache.get(key);
+
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+  const colliders = [];
+  let vOffset = 0;
+
+  const pushBox = (x, y, z, sx, sy, sz) => {
+    colliders.push({
+      minX: x - sx * 0.5,
+      maxX: x + sx * 0.5,
+      minZ: z - sz * 0.5,
+      maxZ: z + sz * 0.5
+    });
+    const g = new THREE.BoxGeometry(sx, sy, sz);
+
+    const pos = g.attributes.position;
+    const norm = g.attributes.normal;
+    const uv = g.attributes.uv;
+    const idx = g.index;
+    for (let i = 0; i !== pos.count; i++) {
+      positions.push(pos.getX(i) + x, pos.getY(i) + y, pos.getZ(i) + z);
+      normals.push(norm.getX(i), norm.getY(i), norm.getZ(i));
+      uvs.push(uv.getX(i), uv.getY(i));
+    }
+    for (let i = 0; i !== idx.count; i++) {
+      indices.push(idx.getX(i) + vOffset);
+    }
+    vOffset += pos.count;
+    g.dispose();
+  };
+
+  const cs = CHUNK_SIZE;
+  const startC = cx * cs;
+  const startR = cz * cs;
+  const wallThick = 0.42;
+
+  for (let lr = 0; lr !== cs; lr++) {
+    for (let lc = 0; lc !== cs; lc++) {
+      const c = startC + lc;
+      const r = startR + lr;
+      const cell = window.getWorldCellAt(c, r);
+      const wx = c * CELL_SIZE;
+      const wz = r * CELL_SIZE;
+
+      if (cell === 1) {
+        const upC = window.getWorldCellAt(c, r - 1);
+        const dnC = window.getWorldCellAt(c, r + 1);
+        const ltC = window.getWorldCellAt(c - 1, r);
+        const rtC = window.getWorldCellAt(c + 1, r);
+        const isWallN = upC === 1 || upC === 3;
+        const isWallS = dnC === 1 || dnC === 3;
+        const isWallW = ltC === 1 || ltC === 3;
+        const isWallE = rtC === 1 || rtC === 3;
+
+        if (isWallW || isWallE || (!isWallN && !isWallS)) {
+          pushBox(wx, WALL_HEIGHT / 2, wz, CELL_SIZE, WALL_HEIGHT, wallThick);
+        }
+        if (isWallN || isWallS) {
+          pushBox(wx, WALL_HEIGHT / 2, wz, wallThick, WALL_HEIGHT, CELL_SIZE);
+        }
+      } else if (cell === 2) {
+        const pSize = CELL_SIZE * (level === 1 ? 0.62 : (typeof PILLAR_SCALE !== 'undefined' ? PILLAR_SCALE : 0.35));
+        pushBox(wx, WALL_HEIGHT / 2, wz, pSize, WALL_HEIGHT, pSize);
+      } else if (cell === 3) {
+        const isWallLR = window.getWorldCellAt(c - 1, r) === 1 || window.getWorldCellAt(c + 1, r) === 1;
+        const gapWidth = 0.45;
+        const halfPiece = (CELL_SIZE - gapWidth) / 2;
+        const offset = halfPiece / 2 + gapWidth / 2;
+        if (isWallLR) {
+          pushBox(wx - offset, WALL_HEIGHT / 2, wz, halfPiece, WALL_HEIGHT, wallThick);
+          pushBox(wx + offset, WALL_HEIGHT / 2, wz, halfPiece, WALL_HEIGHT, wallThick);
+        } else {
+          pushBox(wx, WALL_HEIGHT / 2, wz - offset, wallThick, WALL_HEIGHT, halfPiece);
+          pushBox(wx, WALL_HEIGHT / 2, wz + offset, wallThick, WALL_HEIGHT, halfPiece);
+        }
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+   const mesh = new THREE.Mesh(geo, wallMat);
+  mesh.frustumCulled = false;
+  mesh.userData.colliders = colliders;
+  scene.add(mesh);
+  window.chunkMeshCache.set(key, mesh);
+  return mesh;
+
+};
+
 
 
 const pillarGeo = new THREE.BoxGeometry(CELL_SIZE * 0.35, WALL_HEIGHT, CELL_SIZE * 0.35);

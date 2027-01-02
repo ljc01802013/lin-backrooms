@@ -177,12 +177,20 @@
     setTimeout(() => window.dispatchEvent(new Event('resize')), 150);
   });
 
-  // 2. 彻底关闭云服务器请求，去掉公共世界、模式选择与模式标签，默认全员可联机
+  // 2. 彻底关闭云服务器请求，并将个人物品数据按存档槽位严格隔离（不同存档绝不串物品）
   window.pushCloudPlayerSave = async function () {};
   window.pushCloudLevelObjects = async function () {};
   window.fetchCloudPlayerSave = async function () { return null; };
   window.fetchCloudLevelObjects = async function () { return null; };
   window.enterPublicWorld = function () {};
+
+  window.savePersonalData = function () {
+    if (typeof window.saveCurrentSlotPositionAndState === 'function') {
+      window.saveCurrentSlotPositionAndState();
+    }
+  };
+  window.loadPersonalData = function () {};
+
 
   const LOBBY_SAVES_KEY = 'br3d_lobby_save_slots_v1';
 
@@ -235,6 +243,20 @@
 
     localStorage.removeItem('br3d_personal_save_' + slotId);
     localStorage.removeItem('br3d_world_backup_' + slotId);
+    localStorage.removeItem('br3d_slot_state_v1_' + slotId);
+
+    if (typeof playerGear !== 'undefined') {
+      playerGear.hands = [null, null];
+      playerGear.pockets = [null, null, null, null];
+      playerGear.bag = [];
+    }
+    if (typeof equippedBackpack !== 'undefined') equippedBackpack = null;
+    if (window.manilaStarterRack) {
+      window.manilaStarterRack.claimed = false;
+      if (Array.isArray(window.manilaStarterRack.bagMeshes)) {
+        window.manilaStarterRack.bagMeshes.forEach(m => { m.visible = true; });
+      }
+    }
 
     const savesPanel = document.getElementById('lobby-saves-panel');
     if (savesPanel) {
@@ -244,6 +266,7 @@
 
     if (typeof window.setMazeSeed === 'function') window.setMazeSeed(newSeed);
     if (typeof startGame === 'function') startGame(0, false);
+
     if (typeof window.hostMultiplayerRoom === 'function') window.hostMultiplayerRoom();
   };
 
@@ -627,6 +650,7 @@
       thirst: typeof thirst !== 'undefined' ? thirst : 100,
       hunger: typeof hunger !== 'undefined' ? hunger : 100,
       stamina: typeof stamina !== 'undefined' ? stamina : 100,
+      starterRackClaimed: !!(window.manilaStarterRack && window.manilaStarterRack.claimed),
       gear: typeof playerGear !== 'undefined' ? {
         hands: playerGear.hands,
         pockets: playerGear.pockets,
@@ -634,6 +658,7 @@
         equippedBackpack: typeof equippedBackpack !== 'undefined' ? equippedBackpack : null
       } : null
     };
+
 
     try {
       localStorage.setItem(SLOT_STATE_PREFIX + slotId, JSON.stringify(snapshot));
@@ -679,21 +704,23 @@
             if (typeof savedState.yaw === 'number') yaw = savedState.yaw;
           };
                  applySavedPos();
-          if (savedState.gear && typeof playerGear !== 'undefined') {
-            const hasAnySavedItem =
-              (savedState.gear.hands || []).some(Boolean) ||
-              (savedState.gear.pockets || []).some(Boolean) ||
-              (savedState.gear.bag || []).some(Boolean) ||
-              !!savedState.gear.equippedBackpack;
-
-            if (hasAnySavedItem) {
-              if (Array.isArray(savedState.gear.hands)) playerGear.hands = savedState.gear.hands;
-              if (Array.isArray(savedState.gear.pockets)) playerGear.pockets = savedState.gear.pockets;
-              if (Array.isArray(savedState.gear.bag)) playerGear.bag = savedState.gear.bag;
-              if (savedState.gear.equippedBackpack) equippedBackpack = savedState.gear.equippedBackpack;
-              if (typeof syncAllGearUI === 'function') syncAllGearUI();
+          if (window.manilaStarterRack) {
+            const claimed = !!savedState.starterRackClaimed;
+            window.manilaStarterRack.claimed = claimed;
+            if (Array.isArray(window.manilaStarterRack.bagMeshes)) {
+              window.manilaStarterRack.bagMeshes.forEach((m, idx) => {
+                m.visible = !(claimed && idx === 0);
+              });
             }
           }
+          if (savedState.gear && typeof playerGear !== 'undefined') {
+            playerGear.hands = Array.isArray(savedState.gear.hands) ? savedState.gear.hands : [null, null];
+            playerGear.pockets = Array.isArray(savedState.gear.pockets) ? savedState.gear.pockets : [null, null, null, null];
+            playerGear.bag = Array.isArray(savedState.gear.bag) ? savedState.gear.bag : [];
+            equippedBackpack = savedState.gear.equippedBackpack || null;
+            if (typeof syncAllGearUI === 'function') syncAllGearUI();
+          }
+
 
           if (typeof sanity !== 'undefined' && typeof savedState.sanity === 'number') sanity = savedState.sanity;
           if (typeof thirst !== 'undefined' && typeof savedState.thirst === 'number') thirst = savedState.thirst;
@@ -873,9 +900,147 @@
     box.querySelector('#rule-hardcore').onchange = syncRules;
   }
 
+   const _attr3dIconCache = {};
+  function get3DAttrIconUrl(kind) {
+    if (_attr3dIconCache[kind]) return _attr3dIconCache[kind];
+    if (typeof THREE === 'undefined') return '';
+    try {
+      const r = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+      r.setSize(128, 128);
+      r.toneMapping = THREE.ACESFilmicToneMapping;
+      r.toneMappingExposure = 1.05;
+      const s = new THREE.Scene();
+      const c = new THREE.PerspectiveCamera(36, 1, 0.1, 10);
+      c.position.set(0, 0.25, 2.35);
+      c.lookAt(0, 0, 0);
+
+      s.add(new THREE.AmbientLight(0xffffff, 0.65));
+      const keyL = new THREE.DirectionalLight(0xfff8e7, 1.35);
+      keyL.position.set(1.8, 2.6, 2.4);
+      const rimL = new THREE.DirectionalLight(0x93c5fd, 0.55);
+      rimL.position.set(-1.8, -1.2, -1.5);
+      s.add(keyL, rimL);
+
+      const grp = new THREE.Group();
+      if (kind === 'san') {
+        const hs = new THREE.Shape();
+        hs.moveTo(0, -0.38);
+        hs.bezierCurveTo(-0.46, -0.05, -0.52, 0.36, -0.22, 0.44);
+        hs.bezierCurveTo(-0.06, 0.48, 0, 0.34, 0, 0.26);
+        hs.bezierCurveTo(0, 0.34, 0.06, 0.48, 0.22, 0.44);
+        hs.bezierCurveTo(0.52, 0.36, 0.46, -0.05, 0, -0.38);
+        const geo = new THREE.ExtrudeGeometry(hs, { depth: 0.22, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.07, bevelSegments: 4 });
+        geo.center();
+        const mat = new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x7f1d1d, emissiveIntensity: 0.35, roughness: 0.25, metalness: 0.25 });
+        grp.add(new THREE.Mesh(geo, mat));
+        grp.rotation.set(0.15, 0.35, 0);
+      } else if (kind === 'thirst') {
+        const pts = [
+          new THREE.Vector2(0.0, -0.46),
+          new THREE.Vector2(0.26, -0.38),
+          new THREE.Vector2(0.36, -0.14),
+          new THREE.Vector2(0.26, 0.16),
+          new THREE.Vector2(0.08, 0.40),
+          new THREE.Vector2(0.0, 0.52)
+        ];
+        const geo = new THREE.LatheGeometry(pts, 24);
+        const mat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0369a1, emissiveIntensity: 0.35, roughness: 0.15, metalness: 0.2 });
+        grp.add(new THREE.Mesh(geo, mat));
+        grp.rotation.set(0.18, 0.3, 0);
+      } else if (kind === 'hunger') {
+        const meatMat = new THREE.MeshStandardMaterial({ color: 0xc26d2d, emissive: 0x5c2808, emissiveIntensity: 0.25, roughness: 0.45 });
+        const boneMat = new THREE.MeshStandardMaterial({ color: 0xf3f4f6, roughness: 0.4 });
+        const meat = new THREE.Mesh(new THREE.SphereGeometry(0.28, 16, 14), meatMat);
+        meat.scale.set(1.25, 0.92, 0.92);
+        meat.position.set(-0.10, 0, 0);
+        const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.48, 10), boneMat);
+        bone.rotation.z = Math.PI / 2;
+        bone.position.set(0.24, 0, 0);
+        const knob1 = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 10), boneMat);
+        knob1.position.set(0.47, 0.055, 0);
+        const knob2 = knob1.clone();
+        knob2.position.set(0.47, -0.055, 0);
+        grp.add(meat, bone, knob1, knob2);
+        grp.rotation.set(0.25, 0.35, 0.55);
+      }
+
+      s.add(grp);
+      r.render(s, c);
+      const url = r.domElement.toDataURL('image/png');
+      r.dispose();
+      _attr3dIconCache[kind] = url;
+      return url;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function apply3DAttributeGauges() {
+    // 1. 彻底移除局内顶部 3v3 对决状态栏
+    document.querySelectorAll('div, section, header').forEach(el => {
+      if (el.id === 'pvp-3v3-hud' || el.id === 'pvp-3v3-lobby-modal') {
+        el.remove();
+        return;
+      }
+      const txt = el.textContent || '';
+      if (txt.includes('加入3v3') && txt.includes('融合派') && el.children.length !== 0 && Math.min(el.offsetHeight, 70) === el.offsetHeight) {
+        el.remove();
+      }
+    });
+
+    // 2. 缩小消化度圆环为基准小环（44px），并将三大属性圆环放大一圈（60px）+ 替换为 3D 建模图标
+    const digestBox = document.getElementById('digest-gauge-box');
+    if (digestBox) {
+      digestBox.style.width = '44px';
+      digestBox.style.height = '44px';
+      digestBox.style.minWidth = '44px';
+      digestBox.style.minHeight = '44px';
+    }
+
+    const gaugeConfigs = [
+      { arcId: 'arc-san', kind: 'san' },
+      { arcId: 'arc-thirst', kind: 'thirst' },
+      { arcId: 'arc-hunger', kind: 'hunger' }
+    ];
+
+    gaugeConfigs.forEach(({ arcId, kind }) => {
+      const arcEl = document.getElementById(arcId);
+      if (!arcEl) return;
+      const svgEl = arcEl.closest('svg');
+      const boxEl = svgEl ? svgEl.parentElement : null;
+      if (!boxEl) return;
+
+      boxEl.style.width = '60px';
+      boxEl.style.height = '60px';
+      boxEl.style.minWidth = '60px';
+      boxEl.style.minHeight = '60px';
+      boxEl.style.position = 'relative';
+      if (svgEl) {
+        svgEl.style.width = '100%';
+        svgEl.style.height = '100%';
+      }
+
+      const url = get3DAttrIconUrl(kind);
+      if (!url) return;
+
+      let imgEl = boxEl.querySelector('.attr-3d-model-icon');
+      if (!imgEl) {
+        Array.from(boxEl.children).forEach(ch => {
+          if (ch !== svgEl) ch.style.display = 'none';
+        });
+        imgEl = document.createElement('img');
+        imgEl.className = 'attr-3d-model-icon';
+        imgEl.style.cssText = 'position:absolute; left:50%; top:50%; width:36px; height:36px; transform:translate(-50%,-50%); object-fit:contain; pointer-events:none;';
+        boxEl.appendChild(imgEl);
+      }
+      if (imgEl.src !== url) imgEl.src = url;
+    });
+  }
+
   setInterval(() => {
     patchEndGameWithRevive();
     injectWorldRulesUI();
+    apply3DAttributeGauges();
     const keepChk = document.getElementById('rule-keep-inv');
     const hcChk = document.getElementById('rule-hardcore');
     if (keepChk) keepChk.checked = !!window.worldRules.keepInventory;

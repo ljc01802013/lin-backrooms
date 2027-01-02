@@ -114,127 +114,60 @@ function applyLevelTheme(level) {
 
 window.mazeLightNodes = [];
 
-function loadMazeLayout(level) {
+window.rebuildStreamedChunksAround = function (level, centerCx, centerCz, force = false) {
+  const cur = window.currentCenterChunk || { cx: 0, cz: 0, level: -1 };
+  if (!force && cur.level === level && cur.cx === centerCx && cur.cz === centerCz) return;
+  window.currentCenterChunk = { cx: centerCx, cz: centerCz, level };
   window.mazeLightNodes = [];
-  if (level === 0) {
-    generateRandomLevel0Maze();
-  } else {
-    for (let r = 0; r !== ROWS; r++) {
-      for (let c = 0; c !== COLS; c++) {
-        MAZE[r][c] = MAZE_LEVEL1[r][c];
+
+  const cs = typeof CHUNK_SIZE !== 'undefined' ? CHUNK_SIZE : 16;
+  const rad = typeof ACTIVE_CHUNK_RADIUS !== 'undefined' ? ACTIVE_CHUNK_RADIUS : 1;
+  const minGc = (centerCx - rad) * cs;
+  const maxGc = (centerCx + rad + 1) * cs;
+  const minGr = (centerCz - rad) * cs;
+  const maxGr = (centerCz + rad + 1) * cs;
+
+  if (window.chunkMeshCache) {
+    for (const m of window.chunkMeshCache.values()) m.visible = false;
+  }
+  if (typeof window.buildChunkWallMesh === 'function') {
+    for (let dz = -rad; Math.min(dz, rad) === dz; dz++) {
+      for (let dx = -rad; Math.min(dx, rad) === dx; dx++) {
+        const cMesh = window.buildChunkWallMesh(level, centerCx + dx, centerCz + dz);
+        if (cMesh) cMesh.visible = true;
       }
     }
   }
-  let wIdx = 0;
-  let sdIdx = 0;
-  let pIdx = 0;
-  let fgIdx = 0;
-  let lcIdx = 0;
 
-  const chunkLightCounts = {};
-  const CHUNK_BLOCKS = 6;
-  const MAX_LIGHTS_PER_CHUNK = 8;
-  const hasLight = Array.from({ length: ROWS }, () => Array(COLS).fill(false));
+  let pIdx = 0, fgIdx = 0, lcIdx = 0;
+  const maxP = ROWS * COLS;
 
-  for (let r = 0; r !== ROWS; r++) {
-    for (let c = 0; c !== COLS; c++) {
-      const cell = MAZE[r][c];
-      LIT_CELLS[r][c] = (cell === 0);
+  for (let r = minGr; r !== maxGr; r++) {
+    for (let c = minGc; c !== maxGc; c++) {
+      const cell = window.getWorldCellAt(c, r);
+      const wx = c * CELL_SIZE;
+      const wz = r * CELL_SIZE;
 
-      if (cell === 1) {
-        const isWallN = r > 0 && (MAZE[r - 1][c] === 1 || MAZE[r - 1][c] === 3);
-        const isWallS = r + 1 < ROWS && (MAZE[r + 1][c] === 1 || MAZE[r + 1][c] === 3);
-        const isWallW = c > 0 && (MAZE[r][c - 1] === 1 || MAZE[r][c - 1] === 3);
-        const isWallE = c + 1 < COLS && (MAZE[r][c + 1] === 1 || MAZE[r][c + 1] === 3);
-        const thinRatio = 0.42 / CELL_SIZE;
+      if (cell === 0) {
 
-        if (isWallW || isWallE || (!isWallN && !isWallS)) {
-          dummy.position.set(c * CELL_SIZE, WALL_HEIGHT / 2, r * CELL_SIZE);
-          dummy.scale.set(1, 1, thinRatio);
-          dummy.rotation.set(0, 0, 0);
-          dummy.updateMatrix();
-          wallInstanced.setMatrixAt(wIdx, dummy.matrix);
-          wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
-          wIdx++;
-        }
-        if (isWallN || isWallS) {
-          dummy.position.set(c * CELL_SIZE, WALL_HEIGHT / 2, r * CELL_SIZE);
-          dummy.scale.set(thinRatio, 1, 1);
-          dummy.rotation.set(0, 0, 0);
-          dummy.updateMatrix();
-          wallInstanced.setMatrixAt(wIdx, dummy.matrix);
-          wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
-          wIdx++;
-        }
-      } else if (cell === 2) {
-        const pScale = level === 1 ? 0.62 : PILLAR_SCALE;
-        dummy.position.set(c * CELL_SIZE, WALL_HEIGHT / 2, r * CELL_SIZE);
-        dummy.scale.set(pScale, 1, pScale);
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        wallInstanced.setMatrixAt(wIdx, dummy.matrix);
-        wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
-        wIdx++;
-      } else if (cell === 3) {
-        const isWallLR = (MAZE[r][c - 1] === 1 || MAZE[r][c + 1] === 1);
-        const gapWidth = 0.45;
-        const halfPiece = (CELL_SIZE - gapWidth) / 2;
-        const offset = halfPiece / 2 + gapWidth / 2;
-        const thinRatio = 0.42 / CELL_SIZE;
-        const pieceRatio = halfPiece / CELL_SIZE;
-
-        dummy.position.set(
-          c * CELL_SIZE + (isWallLR ? -offset : 0),
-          WALL_HEIGHT / 2,
-          r * CELL_SIZE + (isWallLR ? 0 : -offset)
-        );
-        dummy.scale.set(
-          isWallLR ? pieceRatio : thinRatio,
-          1,
-          isWallLR ? thinRatio : pieceRatio
-        );
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        wallInstanced.setMatrixAt(wIdx, dummy.matrix);
-        wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
-        wIdx++;
-
-        dummy.position.set(
-          c * CELL_SIZE + (isWallLR ? offset : 0),
-          WALL_HEIGHT / 2,
-          r * CELL_SIZE + (isWallLR ? 0 : offset)
-        );
-        dummy.updateMatrix();
-        wallInstanced.setMatrixAt(wIdx, dummy.matrix);
-        wallInstanced.setColorAt(wIdx, _cellTint.setRGB(1, 1, 1));
-        wIdx++;
-      } else if (cell === 0) {
-        const inManilaZone = (level === 0) &&
+            const inManilaZone = (level === 0) &&
           Math.max(c, 19) === c && Math.min(c, 21) === c &&
           Math.max(r, 19) === r && Math.min(r, 21) === r;
+        const isGridLight = ((((c + r) % 2) + 2) % 2 === 0) && ((((c * 3 + r * 5) % 3) + 3) % 3 !== 0);
 
-        const chunkKey = `${Math.floor(r / CHUNK_BLOCKS)}_${Math.floor(c / CHUNK_BLOCKS)}`;
-        const usedInChunk = chunkLightCounts[chunkKey] || 0;
-        const hasAdjacentLight =
-          (r > 0 && hasLight[r - 1][c]) ||
-          (r + 1 < ROWS && hasLight[r + 1][c]) ||
-          (c > 0 && hasLight[r][c - 1]) ||
-          (c + 1 < COLS && hasLight[r][c + 1]);
+        if (!inManilaZone && isGridLight && Math.min(pIdx + 1, maxP) === pIdx + 1) {
 
-        if (LIT_CELLS[r][c] && !inManilaZone && usedInChunk < MAX_LIGHTS_PER_CHUNK && !hasAdjacentLight) {
-          chunkLightCounts[chunkKey] = usedInChunk + 1;
-          hasLight[r][c] = true;
 
-          dummy.position.set(c * CELL_SIZE, WALL_HEIGHT - 0.01, r * CELL_SIZE);
+          dummy.position.set(wx, WALL_HEIGHT - 0.01, wz);
           dummy.rotation.set(Math.PI / 2, 0, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           panelInstanced.setMatrixAt(pIdx, dummy.matrix);
-          window.mazeLightNodes.push({ x: c * CELL_SIZE, z: r * CELL_SIZE, idx: pIdx });
+          window.mazeLightNodes.push({ x: wx, z: wz, idx: pIdx });
           panelInstanced.setColorAt(pIdx, _cellTint.setRGB(1, 1, 1));
           pIdx++;
 
-          dummy.position.set(c * CELL_SIZE, 0.012, r * CELL_SIZE);
+          dummy.position.set(wx, 0.012, wz);
           dummy.rotation.set(-Math.PI / 2, 0, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
@@ -243,7 +176,7 @@ function loadMazeLayout(level) {
           fgIdx++;
 
           if (typeof lightConeInstanced !== 'undefined') {
-            dummy.position.set(c * CELL_SIZE, WALL_HEIGHT * 0.5, r * CELL_SIZE);
+            dummy.position.set(wx, WALL_HEIGHT * 0.5, wz);
             dummy.rotation.set(0, 0, 0);
             dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
@@ -255,13 +188,14 @@ function loadMazeLayout(level) {
       }
     }
   }
-  wallInstanced.count = wIdx;
-  wallInstanced.instanceMatrix.needsUpdate = true;
-  if (wallInstanced.instanceColor) wallInstanced.instanceColor.needsUpdate = true;
 
   panelInstanced.count = pIdx;
+
   panelInstanced.instanceMatrix.needsUpdate = true;
   if (panelInstanced.instanceColor) panelInstanced.instanceColor.needsUpdate = true;
+  if (panelInstanced.geometry && panelInstanced.geometry.computeBoundingSphere) {
+    panelInstanced.geometry.computeBoundingSphere();
+  }
 
   floorGlowInstanced.count = fgIdx;
   floorGlowInstanced.instanceMatrix.needsUpdate = true;
@@ -273,44 +207,66 @@ function loadMazeLayout(level) {
     if (lightConeInstanced.instanceColor) lightConeInstanced.instanceColor.needsUpdate = true;
   }
 
-  shadowDecalInstanced.count = sdIdx;
-  shadowDecalInstanced.instanceMatrix.needsUpdate = true;
+  const chunkSpanPx = cs * CELL_SIZE;
+  const centerWorldX = (centerCx + 0.5) * chunkSpanPx;
+  const centerWorldZ = (centerCz + 0.5) * chunkSpanPx;
+  if (typeof floorMesh !== 'undefined') floorMesh.position.set(centerWorldX, 0, centerWorldZ);
+  if (typeof ceilMesh !== 'undefined') ceilMesh.position.set(centerWorldX, WALL_HEIGHT, centerWorldZ);
+  if (typeof window.syncSupplyCratesForChunks === 'function') {
+    window.syncSupplyCratesForChunks(level, centerCx, centerCz);
+  }
+};
 
-  if (level === 0) {
-    exitDoorGroup.visible = false;
-    exitGlow.visible = false;
+
+function loadMazeLayout(level) {
+  if (window.worldChunksCache) window.worldChunksCache.clear();
+  if (window.chunkMeshCache) {
+    for (const m of window.chunkMeshCache.values()) {
+      scene.remove(m);
+      if (m.geometry) m.geometry.dispose();
+    }
+    window.chunkMeshCache.clear();
+  }
+  window.rebuildStreamedChunksAround(level, 0, 0, true);
+
+
+    if (level === 0) {
+    if (typeof exitDoorGroup !== 'undefined' && exitDoorGroup) exitDoorGroup.visible = false;
+    if (typeof exitGlow !== 'undefined' && exitGlow) exitGlow.visible = false;
 
     const wallCandidates = [];
-    for (let r = 2; r < ROWS - 2; r++) {
-      for (let c = 2; c < COLS - 2; c++) {
-        if (MAZE[r][c] === 1) {
-          const isWallN = MAZE[r - 1][c] === 1 || MAZE[r - 1][c] === 3;
-          const isWallS = MAZE[r + 1][c] === 1 || MAZE[r + 1][c] === 3;
-          const isWallW = MAZE[r][c - 1] === 1 || MAZE[r][c - 1] === 3;
-          const isWallE = MAZE[r][c + 1] === 1 || MAZE[r][c + 1] === 3;
-          const isStraightLR = (isWallW || isWallE) && !isWallN && !isWallS && (MAZE[r - 1][c] === 0 || MAZE[r + 1][c] === 0);
-          const isStraightNS = (isWallN || isWallS) && !isWallW && !isWallE && (MAZE[r][c - 1] === 0 || MAZE[r][c + 1] === 0);
-          const notManila = !(r >= 17 && r <= 23 && c >= 17 && c <= 23);
+    for (let r = -12; r !== 28; r++) {
+      for (let c = -12; c !== 28; c++) {
+        if (window.getWorldCellAt(c, r) === 1) {
+          const upC = window.getWorldCellAt(c, r - 1);
+          const dnC = window.getWorldCellAt(c, r + 1);
+          const ltC = window.getWorldCellAt(c - 1, r);
+          const rtC = window.getWorldCellAt(c + 1, r);
+          const isWallN = upC === 1 || upC === 3;
+          const isWallS = dnC === 1 || dnC === 3;
+          const isWallW = ltC === 1 || ltC === 3;
+          const isWallE = rtC === 1 || rtC === 3;
+          const isStraightLR = (isWallW || isWallE) && !isWallN && !isWallS && (upC === 0 || dnC === 0);
+          const isStraightNS = (isWallN || isWallS) && !isWallW && !isWallE && (ltC === 0 || rtC === 0);
+          const notManila = !(Math.max(r, 17) === r && Math.min(r, 23) === r && Math.max(c, 17) === c && Math.min(c, 23) === c);
           if ((isStraightLR || isStraightNS) && notManila) wallCandidates.push({ r, c });
         }
       }
     }
+
     window.allNoclipWallCandidates = wallCandidates;
     if (typeof noclipWallPool !== 'undefined') {
       noclipWallPool.forEach(slot => { slot.active = false; slot.mesh.visible = false; });
     }
   } else {
-    exitDoorGroup.visible = true;
-    exitGlow.visible = true;
+    if (typeof exitDoorGroup !== 'undefined' && exitDoorGroup) exitDoorGroup.visible = false;
+    if (typeof exitGlow !== 'undefined' && exitGlow) exitGlow.visible = false;
     window.allNoclipWallCandidates = [];
     if (typeof noclipWallPool !== 'undefined') {
       noclipWallPool.forEach(slot => { slot.active = false; slot.mesh.visible = false; });
     }
-    exitPos.set(3 * CELL_SIZE, 0, 0.58 * CELL_SIZE);
-    exitDoorGroup.position.copy(exitPos);
-    exitDoorGroup.rotation.y = 0;
-    exitGlow.position.set(3 * CELL_SIZE, 2.5, 1.2 * CELL_SIZE);
   }
+
 
   if (typeof manilaDoors !== 'undefined') {
     manilaDoors.forEach(d => {
@@ -328,58 +284,9 @@ const worldPickups = [];
 function spawnManilaLoot(centerX, centerZ) {
   worldPickups.forEach(p => scene.remove(p.mesh));
   worldPickups.length = 0;
-  if (currentLevel !== 0) return;
-
-  const flGroup = new THREE.Group();
-  const bodyMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.032, 0.22, 12),
-    new THREE.MeshStandardMaterial({ color: 0x22252a, metalness: 0.8, roughness: 0.3 })
-  );
-  const headMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.048, 0.034, 0.06, 12),
-    new THREE.MeshStandardMaterial({ color: 0x99aabb, metalness: 0.9, roughness: 0.2, emissive: 0xfff2cc, emissiveIntensity: 0.35 })
-  );
-  headMesh.position.y = 0.12;
-  flGroup.add(bodyMesh, headMesh);
-  flGroup.position.set(centerX + 0.32, 0.90, centerZ + 0.25);
-  flGroup.rotation.set(0, 0.5, Math.PI / 2);
-  scene.add(flGroup);
-  worldPickups.push({ itemId: 'flashlight', label: '战术手电 (2格)', mesh: flGroup, picked: false });
-
-  const bottleMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.055, 0.065, 0.23, 12),
-    new THREE.MeshStandardMaterial({ color: 0xc8d4e0, metalness: 0.75, roughness: 0.25, emissive: 0x99ccff, emissiveIntensity: 0.22 })
-  );
-  bottleMesh.position.set(centerX + 0.12, 0.98, centerZ - 0.32);
-  scene.add(bottleMesh);
-  worldPickups.push({ itemId: 'almond_water', label: '杏仁水 (2格)', mesh: bottleMesh, picked: false });
-
-  const batMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.032, 0.13, 10),
-    new THREE.MeshStandardMaterial({ color: 0xd4a017, metalness: 0.6, roughness: 0.3, emissive: 0xffd700, emissiveIntensity: 0.25 })
-  );
-  batMesh.position.set(centerX - 0.35, 0.89, centerZ - 0.28);
-  batMesh.rotation.z = Math.PI / 2;
-  scene.add(batMesh);
-  worldPickups.push({ itemId: 'battery', label: '碱性电池 (1格)', mesh: batMesh, picked: false });
-
-  const bagMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.42, 0.30, 0.26),
-    new THREE.MeshStandardMaterial({ color: 0x4b5335, roughness: 0.8, emissive: 0x556b2f, emissiveIntensity: 0.2 })
-  );
-  bagMesh.position.set(centerX + 1.15, 0.16, centerZ + 0.85);
-  bagMesh.rotation.y = -0.5;
-  scene.add(bagMesh);
-  worldPickups.push({ itemId: 'backpack', label: '流浪者背包 (10格)', mesh: bagMesh, picked: false });
-
-  const bandMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.14, 0.06, 0.14),
-    new THREE.MeshStandardMaterial({ color: 0xf5f5f0, roughness: 0.7, emissive: 0xffffff, emissiveIntensity: 0.18 })
-  );
-  bandMesh.position.set(centerX - 0.36, 0.89, centerZ + 0.18);
-  scene.add(bandMesh);
-  worldPickups.push({ itemId: 'bandage', label: '无菌绷带 (1格)', mesh: bandMesh, picked: false });
 }
+
+
 function resetGame() {
   spawnManilaLoot(MANILA_TABLE_X, MANILA_TABLE_Z);
 
@@ -634,9 +541,17 @@ function animate(now) {
     return;
   }
 
-  if (typeof window.updateMultiplayerTick === 'function') {
+    if (typeof window.updateMultiplayerTick === 'function') {
     window.updateMultiplayerTick(dt);
   }
+
+  if (typeof window.rebuildStreamedChunksAround === 'function' && typeof CHUNK_SIZE !== 'undefined') {
+    const chunkSpan = CHUNK_SIZE * CELL_SIZE;
+    const curCx = Math.floor(camera.position.x / chunkSpan);
+    const curCz = Math.floor(camera.position.z / chunkSpan);
+    window.rebuildStreamedChunksAround(currentLevel, curCx, curCz, false);
+  }
+
 
   if (isNoclipping) {
     noclipProgress = Math.min(1, noclipProgress + dt / 1.85);
@@ -1037,98 +952,212 @@ function animate(now) {
     }
   }
 
-  if (typeof exitPos !== 'undefined' && exitDoorGroup.visible) {
-    const distToExit = Math.hypot(camera.position.x - exitPos.x, camera.position.z - exitPos.z);
-    if (!exitDoorOpened && distToExit < 3.2) {
-      interactRaycaster.setFromCamera(screenCenter, camera);
-      const eHits = interactRaycaster.intersectObjects([exitDoorGroup, wallInstanced], true);
-      if (eHits.length > 0 && eHits[0].distance < 2.8) {
-        let hitObj = eHits[0].object;
-        while (hitObj) {
-          if (hitObj === exitDoorGroup) {
-            showDoorPrompt = true;
-            break;
-          }
-          hitObj = hitObj.parent;
-        }
-      }
-    }
-    if (exitDoorOpened) {
-      if (doorOpenAngle < 1.85) {
-        doorOpenAngle = Math.min(1.85, doorOpenAngle + dt * 1.15);
-        doorHingeGroup.rotation.y = -doorOpenAngle;
-        if (typeof pushPlayerFromDoor === 'function') {
-          pushPlayerFromDoor(exitDoorGroup, doorHingeGroup, 1.10, 0.08);
-        }
-      }
-      if (distToExit < 1.35) { endGame(true); return; }
-    }
-  }
-  // === 全层级通用：射线 + 圆圈容错检测（物品旋转半径的一半都能交互） ===
+  if (typeof exitDoorGroup !== 'undefined' && exitDoorGroup) exitDoorGroup.visible = false;
+  if (typeof exitGlow !== 'undefined' && exitGlow) exitGlow.visible = false;
+
+  // === 全层级通用：宽松准星射线 + 锥角拾取列表检测（支持箱内多件物资同屏列出） ===
   window.hoveredPickup = null;
-  const activePickups = worldPickups.filter(p => !p.picked && Math.min(camera.position.distanceTo(p.mesh.position), 3.1) === camera.position.distanceTo(p.mesh.position));
+  window.nearbyInteractPickups = [];
+  const activePickups = worldPickups.filter(p => !p.picked && Math.min(camera.position.distanceTo(p.mesh.position), 3.4) === camera.position.distanceTo(p.mesh.position));
   if (activePickups.length !== 0) {
     interactRaycaster.setFromCamera(screenCenter, camera);
-    const pickupMeshes = activePickups.map(p => p.mesh);
-    const pHits = interactRaycaster.intersectObjects(pickupMeshes, true);
-    if (pHits.length !== 0) {
-      let hitObj = pHits[0].object;
-      while (hitObj) {
-        const found = activePickups.find(p => p.mesh === hitObj);
-        if (found) { window.hoveredPickup = found; break; }
-        hitObj = hitObj.parent;
+    interactRaycaster.far = 3.4;
+    const rayOrigin = interactRaycaster.ray.origin;
+    const rayDir = interactRaycaster.ray.direction;
+
+    for (const p of activePickups) {
+      const toX = p.mesh.position.x - rayOrigin.x;
+      const toY = p.mesh.position.y - rayOrigin.y;
+      const toZ = p.mesh.position.z - rayOrigin.z;
+      const dist = Math.hypot(toX, toY, toZ) || 0.001;
+      const dot = (toX * rayDir.x + toY * rayDir.y + toZ * rayDir.z) / dist;
+      const wasInList = Array.isArray(window._prevNearbyPickups) && window._prevNearbyPickups.includes(p);
+      const baseTol = p.isCrateLoot ? 0.85 : 0.90;
+      const angleTol = wasInList ? (baseTol - 0.03) : baseTol;
+      if (Math.max(dot, angleTol) === dot) {
+        const canFit = typeof window.canFitPickupItem === 'function' ? window.canFitPickupItem(p.itemId) : true;
+        window.nearbyInteractPickups.push({ pickup: p, canFit, score: dot, stableId: worldPickups.indexOf(p) });
       }
     }
-    // 射线未直接点中时，启用圆圈容错：只要视线射线距离物品中心在【旋转半径的一半（约0.38m）】以内即判定命中
-    if (!window.hoveredPickup) {
-      const rayOrigin = interactRaycaster.ray.origin;
-      const rayDir = interactRaycaster.ray.direction;
-      let bestCircleScore = 999;
-      for (const p of activePickups) {
-        const halfSpinRadius = p.itemId === 'backpack' ? 0.52 : (p.itemId === 'crowbar' || p.itemId === 'serrated_blade' ? 0.45 : 0.36);
-        const toItemX = p.mesh.position.x - rayOrigin.x;
-        const toItemY = p.mesh.position.y - rayOrigin.y;
-        const toItemZ = p.mesh.position.z - rayOrigin.z;
-        const proj = toItemX * rayDir.x + toItemY * rayDir.y + toItemZ * rayDir.z;
-        if (Math.max(proj, 0.2) === proj && Math.min(proj, 3.1) === proj) {
-          const perpDistSq = (toItemX * toItemX + toItemY * toItemY + toItemZ * toItemZ) - proj * proj;
-          if (Math.min(perpDistSq, halfSpinRadius * halfSpinRadius) === perpDistSq && Math.min(perpDistSq, bestCircleScore) === perpDistSq) {
-            bestCircleScore = perpDistSq;
-            window.hoveredPickup = p;
-          }
+    window._prevNearbyPickups = window.nearbyInteractPickups.map(e => e.pickup);
+    // 优先显示能放下的物品，其次按固定世界索引稳定排序（防止闪烁跳动）
+    window.nearbyInteractPickups.sort((a, b) => {
+      if (a.canFit !== b.canFit) return a.canFit ? -1 : 1;
+      return a.stableId - b.stableId;
+    });
+
+  }
+
+
+   window.hoveredSupplyCrate = null;
+  if (window.supplyCratesMap && window.supplyCratesMap.size !== 0) {
+    const nearCrates = [];
+    for (const c of window.supplyCratesMap.values()) {
+      if (c.opened && c.lidPivot && Math.max(c.lidPivot.rotation.x, -1.82) === c.lidPivot.rotation.x && c.lidPivot.rotation.x !== -1.82) {
+        c.lidPivot.rotation.x = Math.max(-1.82, c.lidPivot.rotation.x - dt * 6.5);
+      }
+      if (c.mesh.visible && !c.opened && Math.min(Math.hypot(camera.position.x - c.x, camera.position.z - c.z), 3.0) === Math.hypot(camera.position.x - c.x, camera.position.z - c.z)) {
+        nearCrates.push(c);
+      }
+    }
+    if (nearCrates.length !== 0) {
+      interactRaycaster.setFromCamera(screenCenter, camera);
+      interactRaycaster.far = 3.0;
+      const cHits = interactRaycaster.intersectObjects(nearCrates.map(c => c.mesh), true);
+      if (cHits.length !== 0) {
+        let obj = cHits[0].object;
+        while (obj) {
+          const found = nearCrates.find(c => c.mesh === obj);
+          if (found) { window.hoveredSupplyCrate = found; break; }
+          obj = obj.parent;
         }
       }
     }
   }
 
-  const l1Prompt = (typeof window.getLevel1InteractPrompt === 'function') ? window.getLevel1InteractPrompt() : '';
-  const kbdStyle = 'display:inline-block;padding:1px 7px;margin-right:6px;background:#fff6d6;color:#14120c;border-radius:3px;font-weight:bold;box-shadow:0 2px 0 #9e9474;';
-  if (interactPromptEl) {
-    let nextHtml = '';
-    if (window.hoveredPickup) {
-      nextHtml = `<kbd style="${kbdStyle}">E</kbd>拾取 ${window.hoveredPickup.label}`;
-    } else if (l1Prompt) {
-      nextHtml = `<kbd style="${kbdStyle}">E</kbd>${l1Prompt}`;
-    } else if (canReadMegDoc) {
-      nextHtml = `<kbd style="${kbdStyle}">E</kbd>阅读档案`;
-    } else if (window.activeManilaDoor) {
-      nextHtml = `<kbd style="${kbdStyle}">E</kbd>${window.activeManilaDoor.open ? '关' : '开'}`;
-    } else if (showDoorPrompt) {
-      nextHtml = `<kbd style="${kbdStyle}">E</kbd>开`;
+   const l1Prompt = (typeof window.getLevel1InteractPrompt === 'function') ? window.getLevel1InteractPrompt() : '';
+  const pickupList = Array.isArray(window.nearbyInteractPickups) ? window.nearbyInteractPickups : [];
+  if (pickupList.length === 0) window._pickupListDismissed = false;
+  window.canClaimStarterKit = false;
+  if (currentLevel === 0 && window.manilaStarterRack && !window.manilaStarterRack.claimed && window.manilaStarterRack.mesh) {
+    const rackDist = Math.hypot(camera.position.x - window.manilaStarterRack.x, camera.position.z - window.manilaStarterRack.z);
+    if (Math.min(rackDist, 3.1) === rackDist) {
+      interactRaycaster.setFromCamera(screenCenter, camera);
+      interactRaycaster.far = 3.1;
+      const rHits = interactRaycaster.intersectObject(window.manilaStarterRack.mesh, true);
+      if (rHits.length !== 0) window.canClaimStarterKit = true;
     }
+  }
 
-    if (nextHtml) {
-      if (interactPromptEl.dataset.lastHtml !== nextHtml) {
-        interactPromptEl.innerHTML = nextHtml;
-        interactPromptEl.dataset.lastHtml = nextHtml;
+  let actionLabel = '';
+  if (window.canClaimStarterKit) actionLabel = '领取新手物资';
+  else if (window.hoveredSupplyCrate) actionLabel = '打开 M.E.G. 补给箱';
+  else if (l1Prompt) actionLabel = l1Prompt;
+  else if (canReadMegDoc) actionLabel = '阅读档案';
+  else if (window.activeManilaDoor) actionLabel = window.activeManilaDoor.open ? '关' : '开';
+  else if (showDoorPrompt) actionLabel = '开';
+
+
+   const showPickupPanel = pickupList.length !== 0 && !window._pickupListDismissed;
+  window._interactListIdx = Math.max(0, Math.min(Math.max(0, pickupList.length - 1), window._interactListIdx || 0));
+  const activePickupEntry = showPickupPanel ? (pickupList[window._interactListIdx] || null) : null;
+  window.hoveredPickup = activePickupEntry ? activePickupEntry.pickup : null;
+
+  let pickupPanelEl = document.getElementById('ar-pickup-panel');
+  if (!pickupPanelEl && document.body) {
+    pickupPanelEl = document.createElement('div');
+    pickupPanelEl.id = 'ar-pickup-panel';
+    pickupPanelEl.style.cssText = 'position:fixed; top:38%; left:54%; width:212px; background:rgba(42,45,50,0.92); border:1px solid #6b7280; border-radius:0; z-index:55; display:none; flex-direction:column; font-family:"Courier New",monospace; box-shadow:0 8px 24px rgba(0,0,0,0.85); pointer-events:auto;';
+    ['touchstart', 'touchmove', 'touchend', 'mousedown'].forEach(evName => {
+      pickupPanelEl.addEventListener(evName, ev => ev.stopPropagation(), { passive: true });
+    });
+    document.body.appendChild(pickupPanelEl);
+  }
+
+  window.moveInteractListCursor = function (delta) {
+    if (!showPickupPanel || pickupList.length === 0) return false;
+    window._interactListIdx = (window._interactListIdx + delta + pickupList.length) % pickupList.length;
+    if (pickupPanelEl) pickupPanelEl.dataset.lastHtml = '';
+    return true;
+  };
+
+  if (interactPromptEl) {
+    if (actionLabel) {
+      const kbdStyle = 'display:inline-block;padding:1px 6px;margin-right:6px;background:#e5e7eb;color:#111;border-radius:0;font-weight:bold;';
+      const actHtml = `<kbd style="${kbdStyle}">E</kbd><span>${actionLabel}</span>`;
+      interactPromptEl.style.cssText = `position:fixed; top:${showPickupPanel ? '31%' : '43%'}; left:54%; display:flex; align-items:center; padding:5px 10px; background:rgba(32,35,40,0.92); border:1.5px solid #9ca3af; border-radius:0; color:#f3f4f6; font-size:12.5px; font-weight:bold; z-index:56; cursor:pointer; pointer-events:auto;`;
+      if (interactPromptEl.dataset.lastHtml !== actHtml) {
+        interactPromptEl.innerHTML = actHtml;
+        interactPromptEl.dataset.lastHtml = actHtml;
+        interactPromptEl.onclick = (ev) => {
+          ev.stopPropagation();
+          const savedHover = window.hoveredPickup;
+          window.hoveredPickup = null;
+          if (typeof triggerInteraction === 'function') triggerInteraction();
+          window.hoveredPickup = savedHover;
+        };
       }
-      interactPromptEl.style.display = 'flex';
     } else {
       interactPromptEl.style.display = 'none';
       interactPromptEl.dataset.lastHtml = '';
     }
   }
 
+  if (pickupPanelEl) {
+    if (showPickupPanel) {
+      pickupPanelEl.style.display = 'flex';
+      const rowsHtml = pickupList.map((entry, idx) => {
+        const isSel = idx === window._interactListIdx;
+        const iconHtml = typeof window.renderItemIconHtml === 'function'
+          ? window.renderItemIconHtml({ id: entry.pickup.itemId }, 34)
+          : '';
+        const rightBg = !entry.canFit
+          ? (isSel ? 'rgba(185,28,28,0.82)' : 'rgba(127,29,29,0.68)')
+          : (isSel ? 'rgba(92,98,108,0.94)' : 'rgba(56,60,67,0.86)');
+        const borderCss = isSel ? '1px solid #e5e7eb' : '1px solid #4b5058';
+        return `<div class="ar-pick-row" data-ridx="${idx}" style="display:flex;align-items:stretch;height:44px;border-bottom:${borderCss};cursor:pointer;box-sizing:border-box;">
+          <div style="width:44px;flex-shrink:0;background:rgba(28,30,34,0.95);border-right:1px solid #4b5058;display:flex;align-items:center;justify-content:center;">${iconHtml}</div>
+                  <div style="flex:1;min-width:0;padding:4px 8px;background:${rightBg};display:flex;flex-direction:column;justify-content:center;color:${entry.canFit ? '#f3f4f6' : '#fecaca'};">
+            <div style="font-size:12px;font-weight:bold;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${String(entry.pickup.label || '').replace(/\s*[（(][^）)]*格[）)]/g, '')}</div>
+            ${!entry.canFit ? '<div style="font-size:10px;color:#fca5a5;">空间不足</div>' : ''}
+          </div>
+        </div>`;
+      }).join('');
+
+      const panelHtml = `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 8px;background:rgba(32,35,40,0.96);border-bottom:1px solid #6b7280;color:#d1d5db;font-size:12px;font-weight:bold;">
+          <span>拾取</span>
+          <span id="ar-pick-close" style="cursor:pointer;padding:0 4px;color:#9ca3af;">✕</span>
+        </div>
+        <div id="ar-pick-scroll" style="max-height:132px;overflow-y:auto;touch-action:pan-y;">${rowsHtml}</div>
+        <div id="ar-pick-viewall" style="text-align:center;padding:5px 0;background:rgba(36,39,45,0.96);border-top:1px solid #6b7280;color:#e5e7eb;font-size:12px;font-weight:bold;cursor:pointer;">查看全部</div>
+      `;
+
+        if (pickupPanelEl.dataset.lastHtml !== panelHtml) {
+        pickupPanelEl.style.width = '212px';
+        pickupPanelEl.innerHTML = panelHtml;
+        pickupPanelEl.dataset.lastHtml = panelHtml;
+        pickupPanelEl.querySelector('#ar-pick-close').onclick = (ev) => {
+          ev.stopPropagation();
+          window._pickupListDismissed = true;
+          pickupPanelEl.dataset.lastHtml = '';
+        };
+
+        pickupPanelEl.querySelector('#ar-pick-viewall').onclick = (ev) => {
+          ev.stopPropagation();
+          if (typeof window.openLootGroundModal === 'function') window.openLootGroundModal();
+          else if (typeof toggleInventory === 'function') toggleInventory(true);
+        };
+        pickupPanelEl.querySelectorAll('.ar-pick-row').forEach(row => {
+          row.onclick = (ev) => {
+            ev.stopPropagation();
+            const rIdx = Number(row.dataset.ridx);
+            window._interactListIdx = rIdx;
+            window.hoveredPickup = pickupList[rIdx] ? pickupList[rIdx].pickup : null;
+            if (typeof triggerInteraction === 'function') triggerInteraction();
+          };
+        });
+            const selEl = pickupPanelEl.querySelector(`.ar-pick-row[data-ridx="${window._interactListIdx}"]`);
+        if (selEl) selEl.scrollIntoView({ block: 'nearest' });
+      }
+    } else if (pickupList.length !== 0 && window._pickupListDismissed) {
+      pickupPanelEl.style.display = 'flex';
+      pickupPanelEl.style.width = 'auto';
+      const miniHtml = `<div id="ar-pick-expand" style="padding:5px 10px;background:rgba(36,39,45,0.92);color:#e5e7eb;font-size:12px;font-weight:bold;cursor:pointer;display:flex;align-items:center;gap:6px;"><span>▸ 展开拾取 (${pickupList.length})</span></div>`;
+      if (pickupPanelEl.dataset.lastHtml !== miniHtml) {
+        pickupPanelEl.innerHTML = miniHtml;
+        pickupPanelEl.dataset.lastHtml = miniHtml;
+        pickupPanelEl.querySelector('#ar-pick-expand').onclick = (ev) => {
+          ev.stopPropagation();
+          window._pickupListDismissed = false;
+          pickupPanelEl.dataset.lastHtml = '';
+        };
+      }
+    } else {
+      pickupPanelEl.style.display = 'none';
+      pickupPanelEl.dataset.lastHtml = '';
+    }
+  }
 
   // === 邻近区块保护 + 锥形视野裁剪双重判定（防止低头灭灯） ===
   if (window.mazeLightNodes && window.mazeLightNodes.length > 0 && panelInstanced.instanceColor) {

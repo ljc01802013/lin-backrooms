@@ -205,14 +205,28 @@ window.fpMeleeAnim = {
   sheatheStart: { ox: 0, oy: 0, oz: 0, rx: 0, ry: 0, rz: 0 }
 };
 
+function getHandItemDamage(it) {
+  if (!it) return 10; // 空手拳击 10
+  if (it.id === 'serrated_blade') return 35;
+  if (it.id === 'crowbar') return 18;
+  return 8; // 手持普通杂物砸击 8
+}
+
 window.triggerMeleeAttack = function () {
   if (typeof isPlaying !== 'undefined' && !isPlaying) return;
   if (typeof isReadingDoc !== 'undefined' && isReadingDoc) return;
   if (typeof isInventoryOpen !== 'undefined' && isInventoryOpen) return;
   if (window.mpState && window.mpState.isDowned) return;
+  if (window.fpPickupAnim && window.fpPickupAnim.active) return;
 
-  const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
-  const item = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
+  const hands = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands : [null, null];
+  const mainDmg = getHandItemDamage(hands[0]);
+  const subDmg  = getHandItemDamage(hands[1]);
+
+  // 自动选择正手(0)与副手(1)中攻击力更高的一方出手（攻击力相同时优先正手）
+  const bestHandIdx = Math.max(mainDmg, subDmg) === mainDmg ? 0 : 1;
+  const item = hands[bestHandIdx];
+  const bestDmg = Math.max(mainDmg, subDmg);
   const isTwoHanded = !!(item && (item.id === 'crowbar' || item.id === 'serrated_blade'));
 
   const fromStep1Chain = isTwoHanded && window.fpMeleeAnim.active && window.fpMeleeAnim.comboStep === 1 && Math.max(window.fpMeleeAnim.progress, 0.52) === window.fpMeleeAnim.progress;
@@ -226,10 +240,10 @@ window.triggerMeleeAttack = function () {
   window.fpMeleeAnim.progress = 0;
   window.fpMeleeAnim.isWeapon = isTwoHanded;
   window.fpMeleeAnim.isTwoHanded = isTwoHanded;
-  window.fpMeleeAnim.handSide = isTwoHanded ? 1 : (hIdx === 0 ? -1 : 1);
+  window.fpMeleeAnim.handSide = isTwoHanded ? 1 : (bestHandIdx === 0 ? -1 : 1);
   window.fpMeleeAnim.hasImpacted = false;
   window.fpMeleeAnim.impactHoldTimer = 0;
-  window.fpMeleeAnim.dmgPending = !item ? 10 : (item.id === 'serrated_blade' ? 35 : (item.id === 'crowbar' ? 18 : 8));
+  window.fpMeleeAnim.dmgPending = bestDmg;
 
   if (typeof playBeep === 'function') {
     playBeep(isTwoHanded ? (window.fpMeleeAnim.comboStep === 2 ? 125 : 95) : 115, 0.10, 0.16);
@@ -268,9 +282,117 @@ function checkWeaponPhysicalCollision(dmg, isWeapon) {
 }
 
 
+// === 第二步：0.3 秒不可打断伸手拾取动画系统（自动判断另一只手 / 双持抽出左手） ===
+const fpGrabGroup = new THREE.Group();
+const fpGrabArm = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.076, 0.30), fistSkinMat);
+fpGrabArm.position.set(0, 0, 0.15);
+const fpGrabGlove = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.084, 0.095), fistGloveMat);
+fpGrabGlove.position.set(0, 0.005, -0.02);
+fpGrabGroup.add(fpGrabArm, fpGrabGlove);
+fpGrabGroup.visible = false;
+camera.add(fpGrabGroup);
+
+window.fpPickupAnim = {
+  active: false,
+  startTime: 0,
+  durationMs: 300, // 严格 0.3 秒不可打断
+  handSide: 1,     // -1 = 左手伸出, 1 = 右手伸出
+  fromTwoHanded: false,
+  grabbedMesh: null
+};
+
+window.triggerPickupHandAnim = function (itemId = '', preferredHandIdx = null) {
+  if (window.fpPickupAnim.active) return; // 0.3 秒内不可打断
+  const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
+  const hands = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands : [null, null];
+  const activeIt = hands[hIdx];
+  const isTwoHanded = !!(activeIt && (activeIt.id === 'crowbar' || activeIt.id === 'serrated_blade'));
+
+  let chosenSide = hIdx === 0 ? -1 : 1;
+  if (isTwoHanded) {
+    // 双手持握撬棍/骨刃时：抽出左手(-1)去拿取物品
+    chosenSide = -1;
+  } else if (typeof preferredHandIdx === 'number') {
+    chosenSide = preferredHandIdx === 0 ? -1 : 1;
+  } else if (activeIt) {
+    // 当前主手已拿物品，自动用另一只空手去拿
+    const otherIdx = hIdx === 0 ? 1 : 0;
+    chosenSide = otherIdx === 0 ? -1 : 1;
+  }
+
+  if (window.fpPickupAnim.grabbedMesh) {
+    fpGrabGroup.remove(window.fpPickupAnim.grabbedMesh);
+    window.fpPickupAnim.grabbedMesh = null;
+  }
+  if (itemId && window.PropModels && typeof window.PropModels.createDropItemModel === 'function') {
+    const m = window.PropModels.createDropItemModel(itemId);
+    m.scale.setScalar(0.75);
+    m.position.set(0, 0.02, -0.08);
+    m.visible = false; // 伸手触碰到物品瞬间(0.15s)再显现抓回
+    fpGrabGroup.add(m);
+    window.fpPickupAnim.grabbedMesh = m;
+  }
+
+  window.fpPickupAnim.active = true;
+  window.fpPickupAnim.startTime = performance.now();
+  window.fpPickupAnim.handSide = chosenSide;
+  window.fpPickupAnim.fromTwoHanded = isTwoHanded;
+};
+
+function updatePickupHandAnim() {
+  const anim = window.fpPickupAnim;
+  if (!anim || !anim.active) {
+    fpGrabGroup.visible = false;
+    return;
+  }
+  const elapsed = performance.now() - anim.startTime;
+  const t = Math.min(1, elapsed / anim.durationMs);
+  // 正弦缓动：0 -> 0.5 向前探出抓握，0.5 -> 1.0 抓着物品平稳收回
+  const reach = Math.sin(t * Math.PI);
+  const s = anim.handSide;
+
+  fpGrabGroup.visible = true;
+  fpGrabGroup.position.set(
+    s * (0.28 - reach * 0.14),
+    -0.28 + reach * 0.08,
+    -0.26 - reach * 0.36
+  );
+  fpGrabGroup.rotation.set(
+    -0.12 + reach * 0.22,
+    s * (-0.18 + reach * 0.24),
+    s * (0.12 - reach * 0.18)
+  );
+
+  // 伸手过半(>=0.48)抓到物品后显现物品随手收回
+  if (anim.grabbedMesh) {
+    anim.grabbedMesh.visible = Math.max(t, 0.48) === t;
+  }
+  // 若双持抽出左手拿取，动画期间临时隐藏双持副手避免穿模
+  if (anim.fromTwoHanded && typeof fpSecondHandGroup !== 'undefined') {
+    fpSecondHandGroup.visible = false;
+  }
+
+   if (t === 1 || Math.max(t, 1) === t) {
+    anim.active = false;
+    fpGrabGroup.visible = false;
+    if (anim.grabbedMesh) {
+      fpGrabGroup.remove(anim.grabbedMesh);
+      anim.grabbedMesh = null;
+    }
+    if (!window.fpDrawAnim) {
+      window.fpDrawAnim = { active: false, startTime: 0, durationMs: 240 };
+    }
+    window.fpDrawAnim.active = true;
+    window.fpDrawAnim.startTime = performance.now();
+  }
+}
+
+
 function updateFlashlightPhysics(time, isMoving = false) {
+  updatePickupHandAnim();
 
   let flHandSide = 0;
+
   const hIdx = typeof activeHandIndex !== 'undefined' ? activeHandIndex : 1;
   const activeItem = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[hIdx] : null;
 
@@ -323,10 +445,40 @@ function updateFlashlightPhysics(time, isMoving = false) {
     fpDrinkGroup.visible = false;
   }
 
+   // === 侧腰斜挂挂点：选中口袋(1~4)时，正手物品自动斜挂在角色左侧腰间 ===
+  if (!window.fpHipHolsterGroup) {
+    window.fpHipHolsterGroup = new THREE.Group();
+    window.fpHipHolsterId = '';
+    camera.add(window.fpHipHolsterGroup);
+  }
+  const isPocketSelected = window.activeBarMode === 'pocket';
+  const mainHandItem = (typeof playerGear !== 'undefined' && playerGear.hands) ? playerGear.hands[0] : null;
+  const hipItemId = (isPocketSelected && mainHandItem) ? mainHandItem.id : '';
+
+  if (hipItemId !== window.fpHipHolsterId) {
+    window.fpHipHolsterId = hipItemId;
+    while (window.fpHipHolsterGroup.children.length !== 0) {
+      window.fpHipHolsterGroup.remove(window.fpHipHolsterGroup.children[0]);
+    }
+    if (hipItemId && window.PropModels && typeof window.PropModels.createDropItemModel === 'function') {
+      const hipMesh = window.PropModels.createDropItemModel(hipItemId);
+      hipMesh.scale.setScalar(0.85);
+      // 倾斜 45° 挂在左侧腰间位置（屏幕左下边缘可见部分刀柄/物品轮廓）
+      hipMesh.rotation.set(0.35, 0.45, -0.78);
+      window.fpHipHolsterGroup.add(hipMesh);
+    }
+  }
+  window.fpHipHolsterGroup.visible = !!(typeof isPlaying !== 'undefined' && isPlaying && hipItemId);
+  if (window.fpHipHolsterGroup.visible) {
+    window.fpHipHolsterGroup.position.set(-0.34, -0.44 + swayY * 0.4, -0.36);
+  }
+
+  const isGrabbingNow = !!(window.fpPickupAnim && window.fpPickupAnim.active);
   const playingNow = typeof isPlaying !== 'undefined' && isPlaying;
-  const hideForSpecial = activeItem && (activeItem.id === 'flashlight' || (window.fpDrinkAnim && window.fpDrinkAnim.active));
+  const hideForSpecial = isGrabbingNow || isPocketSelected || (activeItem && (activeItem.id === 'flashlight' || (window.fpDrinkAnim && window.fpDrinkAnim.active)));
   fpMeleePivot.visible = playingNow && !hideForSpecial;
   if (!fpMeleePivot.visible) return;
+
 
   const isTwoHanded = !!(activeItem && (activeItem.id === 'crowbar' || activeItem.id === 'serrated_blade'));
   const side = isTwoHanded ? 1 : (hIdx === 0 ? -1 : 1);
@@ -561,11 +713,26 @@ function updateFlashlightPhysics(time, isMoving = false) {
     fpFlashlightGroup.rotation.x += retract * 0.65;
   }
 
+  let drawOffY = 0, drawOffZ = 0, drawRotX = 0, drawRotZ = 0;
+  if (window.fpDrawAnim && window.fpDrawAnim.active) {
+    const dtDraw = performance.now() - window.fpDrawAnim.startTime;
+    const pDraw = Math.min(1, dtDraw / (window.fpDrawAnim.durationMs || 240));
+    const easeOut = 1 - (1 - pDraw) * (1 - pDraw);
+    const remain = 1 - easeOut;
+    drawOffY = -0.26 * remain;
+    drawOffZ = 0.14 * remain;
+    drawRotX = -0.58 * remain;
+    drawRotZ = 0.22 * remain;
+    if (pDraw === 1 || Math.max(pDraw, 1) === pDraw) {
+      window.fpDrawAnim.active = false;
+    }
+  }
+
   if (typeof camera !== 'undefined' && typeof pitch !== 'undefined') {
     window.fpMeleeAnim.camKickPitch *= 0.80;
     camera.rotation.x = pitch + (window.fpMeleeAnim.camKickPitch || 0);
   }
 
-  fpMeleePivot.position.set(baseX - retract * 0.16, baseY + retract * 0.22, baseZ + retract * 0.82);
-  fpMeleePivot.rotation.set(rotX + retract * 0.85, rotY, rotZ - retract * 0.25);
+  fpMeleePivot.position.set(baseX - retract * 0.16, baseY + retract * 0.22 + drawOffY, baseZ + retract * 0.82 + drawOffZ);
+  fpMeleePivot.rotation.set(rotX + retract * 0.85 + drawRotX, rotY, rotZ - retract * 0.25 + drawRotZ);
 }
